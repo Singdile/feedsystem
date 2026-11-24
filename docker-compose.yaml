@@ -48,10 +48,13 @@ services:
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
-      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
+      # 不要用 rabbitmq-diagnostics：每次都会启动一个完整 Erlang VM（~0.44s、峰值 6 核以上），
+      # 5s 一次的 5s 间隔会让整机每 5 秒卡顿一下。这里只探测 AMQP 端口，成本约 1ms。
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5672'"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
 
   minio:
     image: quay.io/minio/minio:latest

@@ -2,12 +2,18 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"time"
 
 	"github.com/spf13/viper"
+)
+
+const (
+	RatingWriteModeLegacy = "legacy"
+	RatingWriteModeStream = "stream"
 )
 
 // Config 总配置
@@ -18,6 +24,7 @@ type Config struct {
 	RabbitMQConfig RabbitMQConfig `mapstructure:"rabbitmq"`
 	MinIOConfig    MinIOConfig    `mapstructure:"minio"`
 	JwtConfig      JwtConfig      `mapstructure:"jwt"`
+	RatingConfig   RatingConfig   `mapstructure:"rating"`
 }
 
 // AppConfig 应用自身的配置
@@ -65,6 +72,45 @@ type MinIOConfig struct {
 	Bucket    string `mapstructure:"bucket"`
 }
 
+type RatingConfig struct {
+	WriteMode       string        `mapstructure:"write_mode"`
+	CommandShards   int           `mapstructure:"command_shards"`
+	ConsumerGroup   string        `mapstructure:"consumer_group"`
+	ClaimIdle       time.Duration `mapstructure:"claim_idle"`
+	PersistSLA      time.Duration `mapstructure:"persist_sla"`
+	RepairInterval  time.Duration `mapstructure:"repair_interval"`
+	RepairBatchSize int           `mapstructure:"repair_batch_size"`
+}
+
+func (c RatingConfig) Validate() error {
+	switch c.WriteMode {
+	case RatingWriteModeLegacy, RatingWriteModeStream:
+	default:
+		return fmt.Errorf("invalid rating write mode %q", c.WriteMode)
+	}
+
+	if c.CommandShards <= 0 {
+		return errors.New("rating command_shards must be greater than zero")
+	}
+	if c.ConsumerGroup == "" {
+		return errors.New("rating consumer_group cannot be empty")
+	}
+	if c.ClaimIdle <= 0 {
+		return errors.New("rating claim_idle must be greater than zero")
+	}
+	if c.PersistSLA <= 0 {
+		return errors.New("rating persist_sla must be greater than zero")
+	}
+	if c.RepairInterval <= 0 {
+		return errors.New("rating repair_interval must be greater than zero")
+	}
+	if c.RepairBatchSize <= 0 {
+		return errors.New("rating repair_batch_size must be greater than zero")
+	}
+
+	return nil
+}
+
 type JwtConfig struct {
 	Secret string `mapstructure:"secret"`
 }
@@ -99,6 +145,10 @@ func Init() error {
 	Conf = new(Config) //必须分配空间，否则是空指针
 	if err := viper.Unmarshal(Conf); err != nil {
 		return fmt.Errorf("unmarshal config failed,err: %v", err)
+	}
+
+	if err := Conf.RatingConfig.Validate(); err != nil {
+		return fmt.Errorf("validate rating config: %w", err)
 	}
 
 	log.Printf("[config] load successfully,%#v", Conf)

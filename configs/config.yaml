@@ -35,3 +35,12 @@ minio:
 
 jwt:
   secret: feedvideo
+
+rating:
+    write_mode: legacy
+    command_shards: 1
+    consumer_group: rating-db-workers
+    claim_idle: 60s
+    persist_sla: 30s
+    repair_interval: 5s
+    repair_batch_size: 100
