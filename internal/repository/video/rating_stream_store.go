@@ -1,0 +1,256 @@
+package video
+
+import (
+	"context"
+	"errors"
+	"feedsystem/internal/data"
+	"feedsystem/internal/model/video"
+	"fmt"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+var ErrRatingStateMissing = errors.New(
+	"rating state missing",
+)
+
+var applyRatingScript = redis.NewScript(`
+local RESULT_OK = 0
+local RESULT_NEED_SEED = 1
+
+-- 请求的状态
+local requestedStatus = tonumber(ARGV[1])
+
+-- 携带的数据库状态
+local hasSeed = tonumber(ARGV[2])
+local seedStatus = tonumber(ARGV[3])
+local seedVersion = tonumber(ARGV[4])
+
+local accountID = ARGV[5]
+local videoID = ARGV[6]
+local nowMillis = ARGV[7]
+local pendingMember = ARGV[8]
+
+-- State 不存在时，要求调用方提供 MySQL Seed。
+if redis.call('EXISTS', KEYS[1]) == 0 then
+    if hasSeed == 0 then
+        return {RESULT_NEED_SEED, 0, 0, 0}
+    end
+
+    redis.call(
+        'HSET',
+        KEYS[1],
+        'status', seedStatus,
+        'version', seedVersion,
+        'enqueued_version', seedVersion,
+        'persisted_version', seedVersion,
+        'updated_at', nowMillis
+    )
+end
+
+local currentStatus = tonumber(
+    redis.call('HGET', KEYS[1], 'status')
+)
+
+local currentVersion = tonumber(
+    redis.call('HGET', KEYS[1], 'version')
+)
+
+-- 状态没有变化，不增加版本，也不生成消息。
+if currentStatus == requestedStatus then
+    return {
+        RESULT_OK,
+        currentStatus,
+        currentVersion,
+        0
+    }
+end
+
+local nextVersion = currentVersion + 1
+
+local eventID =
+    'rating:' ..
+    accountID .. ':' ..
+    videoID .. ':' ..
+    nextVersion
+
+-- 先记录尚未完成的 MySQL 持久化责任。
+redis.call(
+    'ZADD',
+    KEYS[3],
+    'GT',
+    nextVersion,
+    pendingMember
+)
+
+-- 更新 Redis 最新状态。
+redis.call(
+    'HSET',
+    KEYS[1],
+    'status', requestedStatus,
+    'version', nextVersion,
+    'updated_at', nowMillis
+)
+
+-- 生成持久化命令。
+local streamID = redis.call(
+    'XADD',
+    KEYS[2],
+    '*',
+    'event_id', eventID,
+    'account_id', accountID,
+    'video_id', videoID,
+    'status', requestedStatus,
+    'version', nextVersion,
+    'occurred_at', nowMillis
+)
+
+-- XADD 成功后记录已入队版本。
+redis.call(
+    'HSET',
+    KEYS[1],
+    'enqueued_version', nextVersion,
+    'enqueued_at', nowMillis,
+    'last_stream_id', streamID
+)
+
+return {
+    RESULT_OK,
+    requestedStatus,
+    nextVersion,
+    1
+}
+`)
+
+type ratingCommandStore struct {
+	cache    *data.RedisClient
+	keySpace RatingKeySpace
+	now      func() time.Time
+}
+
+func NewRatingCommandStore(cache *data.RedisClient, keySpace RatingKeySpace) (*ratingCommandStore, error) {
+	if cache == nil {
+		return nil, errors.New("cache not ready")
+	}
+	if keySpace.commandShards == 0 {
+		return nil, ErrInvalidRatingCommandShards
+	}
+	return &ratingCommandStore{
+		cache:    cache,
+		keySpace: keySpace,
+		now:      time.Now,
+	}, nil
+}
+
+// Apply 接收一次用户的rating 请求，并将其安全地应用到 Redis State，同时生成对应的 Stream 落库命令
+func (s *ratingCommandStore) Apply(ctx context.Context, accountID, videoID uint, status int8, seed *video.RatingSeed) (video.RatingAccepted, error) {
+	// 检验参数
+	if accountID == 0 {
+		return video.RatingAccepted{},
+			errors.New("rating account id must be greater than zero")
+	}
+
+	if videoID == 0 {
+		return video.RatingAccepted{},
+			errors.New("rating video id must be greater than zero")
+	}
+
+	switch status {
+	case video.StatusLike, video.StatusDislike, video.StatusNone:
+	default:
+		return video.RatingAccepted{}, errors.New("invalid rating status")
+	}
+	if seed != nil {
+		if seed.Version < 0 {
+			return video.RatingAccepted{},
+				errors.New("invalid rating seed version")
+		}
+
+		switch seed.Status {
+		case video.StatusLike,
+			video.StatusDislike,
+			video.StatusNone:
+		default:
+			return video.RatingAccepted{},
+				errors.New("invalid rating seed status")
+		}
+	}
+	// 生成 Key
+	keys, err := s.keySpace.KeysFor(accountID, videoID)
+	if err != nil {
+		return video.RatingAccepted{}, err
+	}
+	// 准备 seed 和 时间参数
+	hasSeed := int64(0)
+	seedStatus := int64(0)
+	seedVersion := int64(0)
+
+	if seed != nil {
+		hasSeed = 1
+		seedStatus = int64(seed.Status)
+		seedVersion = seed.Version
+	}
+
+	now := s.now().UnixMilli()
+	scriptKeys := []string{keys.State, keys.CommandStream, keys.PersistPending}
+
+	args := []any{
+		int64(status),
+		hasSeed,
+		seedStatus,
+		seedVersion,
+		accountID,
+		videoID,
+		now,
+		keys.PendingMember,
+	}
+
+	// 执行 lua
+	results, err := s.cache.RunScript(ctx, applyRatingScript, scriptKeys, args...)
+	if err != nil {
+		return video.RatingAccepted{}, err
+	}
+
+	// 解析结果
+	return parseApplyRatingResult(results)
+
+}
+
+// parseApplyRatingResult 解析redis命令执行结果，返回rating 操作写入 Redis 后的返回结果
+func parseApplyRatingResult(result any) (video.RatingAccepted, error) {
+	values, ok := result.([]any)
+	if !ok || len(values) != 4 {
+		return video.RatingAccepted{}, fmt.Errorf("unexpected apply rating result: %v", result)
+	}
+
+	code, ok := values[0].(int64)
+	if !ok {
+		return video.RatingAccepted{}, fmt.Errorf("invalid apply rating result code: %v", values[0])
+	}
+
+	if code == 1 {
+		return video.RatingAccepted{}, ErrRatingStateMissing
+	}
+
+	if code != 0 {
+		return video.RatingAccepted{}, fmt.Errorf("unknown apply rating result code: %d", code)
+	}
+
+	status, ok := values[1].(int64)
+	if !ok {
+		return video.RatingAccepted{}, fmt.Errorf("invalid apply rating status")
+	}
+
+	version, ok := values[2].(int64)
+	if !ok {
+		return video.RatingAccepted{}, fmt.Errorf("invalid apply rating version")
+	}
+
+	changed, ok := values[3].(int64)
+	if !ok {
+		return video.RatingAccepted{}, fmt.Errorf("invalid apply rating changed flag")
+	}
+
+	return video.RatingAccepted{Status: int8(status), Version: version, Changed: changed == 1}, nil
+}

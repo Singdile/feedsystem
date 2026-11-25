@@ -385,3 +385,7 @@ return v
 func (c *RedisClient) SetNX(ctx context.Context, key string, val any, ttl time.Duration) (bool, error) {
 	return c.rdb.SetNX(ctx, key, val, ttl).Result()
 }
+
+func (c *RedisClient) RunScript(ctx context.Context, script *redis.Script, keys []string, args ...any) (any, error) {
+	return script.Run(ctx, c.rdb, keys, args...).Result()
+}
