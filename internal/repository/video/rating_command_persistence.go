@@ -1,0 +1,147 @@
+package video
+
+import (
+	"context"
+	"errors"
+	"feedsystem/internal/model/video"
+	"fmt"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type RatingCommandPersistence interface {
+	Persist(ctx context.Context, command video.RatingCommand) (video.RatingPersisted, error)
+}
+
+type ratingCommandPersistence struct {
+	db *gorm.DB
+}
+
+func NewRatingCommandPersistence(db *gorm.DB) (*ratingCommandPersistence, error) {
+	if db == nil {
+		return nil, errors.New("rating persistence db not ready")
+	}
+
+	return &ratingCommandPersistence{db: db}, nil
+}
+
+// Persist 负责根据redis command 更改数据库rating数据
+func (p *ratingCommandPersistence) Persist(ctx context.Context, command video.RatingCommand) (video.RatingPersisted, error) {
+	// 参数校验
+	if command.AccountID == 0 {
+		return video.RatingPersisted{},
+			errors.New("rating account id must be greater than zero")
+	}
+
+	if command.VideoID == 0 {
+		return video.RatingPersisted{},
+			errors.New("rating video id must be greater than zero")
+	}
+
+	if command.Version <= 0 {
+		return video.RatingPersisted{},
+			errors.New("rating version must be greater than zero")
+	}
+
+	switch command.Status {
+	case video.StatusNone, video.StatusLike, video.StatusDislike:
+	default:
+		return video.RatingPersisted{},
+			errors.New("invalid rating status")
+	}
+
+	var result video.RatingPersisted
+
+	err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 检查评价视频是否存在
+		var target video.Video
+		err := tx.Select("id").Where("id = ?", command.VideoID).First(&target).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf(
+				"rating target video not found: %d",
+				command.VideoID,
+			)
+		}
+		if err != nil {
+			return err
+		}
+
+		initial := video.VideoRating{
+			VideoID:   command.VideoID,
+			AccountID: command.AccountID,
+			Status:    video.StatusNone,
+			Version:   0,
+		}
+
+		//INSERT INTO xxx (xxx) VALUES (...) ON DUPLICATE KEY UPDATE id=id;
+		// 先执行一次幂等插入，保证下面不会找不到
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&initial).Error; err != nil {
+			return err
+		}
+
+		var current video.VideoRating
+
+		// 读原本的 rating 状态
+		err = tx.
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("video_id = ? AND account_id = ?", command.VideoID, command.AccountID).
+			First(&current).Error
+
+		if err != nil { //数据库错误
+			return err
+		}
+
+		if command.Version <= current.Version { //有值但是版本第不用更新
+			result = video.RatingPersisted{
+				Applied:        false,
+				PreviousStatus: current.Status,
+				Status:         current.Status,
+				Version:        current.Version,
+			}
+			return nil
+		}
+
+		// 计算count 增量
+		deltaLike, deltaDislike := deltaCount(current.Status, command.Status)
+
+		if deltaLike != 0 || deltaDislike != 0 {
+			update := tx.Model(&video.Video{}).Where("id = ?", command.VideoID).Updates(map[string]any{
+				"liked_count":    gorm.Expr("GREATEST(liked_count+?,0)", deltaLike),
+				"disliked_count": gorm.Expr("GREATEST(disliked_count + ?,0)", deltaDislike),
+			})
+
+			if update.Error != nil {
+				return update.Error
+			}
+
+			if update.RowsAffected != 1 {
+				return fmt.Errorf("rating target video not found: %d", command.VideoID)
+			}
+		}
+
+		// 版本更新，才会进入下面的操作
+		// 更新 VideoRating
+		err = tx.WithContext(ctx).Model(&video.VideoRating{}).Where("video_id = ? AND account_id = ?", command.VideoID, command.AccountID).Updates(map[string]any{
+			"status":  command.Status,
+			"version": command.Version,
+		}).Error
+		if err != nil {
+			return err
+		}
+
+		result = video.RatingPersisted{
+			Applied:        true,
+			PreviousStatus: current.Status,
+			Status:         command.Status,
+			Version:        command.Version,
+		}
+		return nil
+	})
+
+	if err != nil {
+		return video.RatingPersisted{}, err
+	}
+
+	return result, nil
+}
