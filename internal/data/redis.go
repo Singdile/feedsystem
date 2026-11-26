@@ -389,3 +389,146 @@ func (c *RedisClient) SetNX(ctx context.Context, key string, val any, ttl time.D
 func (c *RedisClient) RunScript(ctx context.Context, script *redis.Script, keys []string, args ...any) (any, error) {
 	return script.Run(ctx, c.rdb, keys, args...).Result()
 }
+
+// XGroupCreateMkStream 创建消费组；Stream 不存在时一并创建。
+//
+// 原始命令：
+//
+//	XGROUP CREATE <stream> <group> <start> MKSTREAM
+//
+// start:
+//   - "0" : 从 Stream 头部开始消费，会处理历史命令；
+//   - "$" : 只消费创建消费组之后的新命令。
+//
+// 消费组已存在时 Redis 返回 BUSYGROUP 错误，调用方通常应视为幂等成功。
+func (c *RedisClient) XGroupCreateMkStream(
+	ctx context.Context,
+	stream, group, start string,
+) error {
+	return c.rdb.XGroupCreateMkStream(ctx, stream, group, start).Err()
+}
+
+// XReadGroup 从消费组读取“从未投递给任何消费者”的新消息。
+//
+// 原始命令：
+//
+//	XREADGROUP GROUP <group> <consumer>
+//	  [COUNT <count>]
+//	  [BLOCK <milliseconds>]
+//	  STREAMS <stream> >
+//
+// 说明：
+//   - ">" 表示只读取新消息；
+//   - 已投递但未 ACK 的旧消息不会在这里返回，需要用 XAutoClaim 认领；
+//   - Block >= 0 时发送 BLOCK，Block == 0 表示永久阻塞；
+//     Block < 0 时不带 BLOCK，立即返回；
+//   - 阻塞超时返回 redis.Nil，调用方应视为“本轮没有消息”。
+func (c *RedisClient) XReadGroup(
+	ctx context.Context,
+	args *redis.XReadGroupArgs,
+) ([]redis.XStream, error) {
+	return c.rdb.XReadGroup(ctx, args).Result()
+}
+
+// XAutoClaim 认领空闲超过 minIdle 的 Pending 消息。
+//
+// 原始命令：
+//
+//	XAUTOCLAIM <stream> <group> <consumer>
+//	  <min-idle-time> <start>
+//	  [COUNT <count>]
+//
+// 返回：
+//   - messages: 被认领的消息；
+//   - next: 下一次扫描的起始 ID；
+//     当 next == "0-0" 时表示本轮扫描结束。
+//
+// 典型用途：
+//   - 消费者崩溃后遗留的 PEL 消息；
+//   - 消费者卡住、滚动发布后旧 consumer 未处理完的消息。
+func (c *RedisClient) XAutoClaim(
+	ctx context.Context,
+	args *redis.XAutoClaimArgs,
+) ([]redis.XMessage, string, error) {
+	return c.rdb.XAutoClaim(ctx, args).Result()
+}
+
+// XAck 确认消息，将其从消费组的 Pending Entries List 中移除。
+//
+// 原始命令：
+//
+//	XACK <stream> <group> <id> [id ...]
+//
+// 返回成功确认的条数：
+//   - ID 不存在、已被确认或不属于该消费组时，不计入返回值；
+//   - 因此返回值可能小于传入的 ID 数量。
+//
+// 注意：
+// 正常落库路径不要单独调用 XAck。
+// 应使用 ratingCommandFinalizer.Finalize，
+// 它会在同一个 Lua 中完成：
+//   - persisted_version 前进；
+//   - persist-pending 清理；
+//   - XACK。
+//
+// 否则容易出现“已 ACK 但 persisted_version 未更新”的不一致状态。
+func (c *RedisClient) XAck(
+	ctx context.Context,
+	stream, group string,
+	ids ...string,
+) (int64, error) {
+	return c.rdb.XAck(ctx, stream, group, ids...).Result()
+}
+
+// XAdd 向 Stream 追加一条消息。
+//
+// 原始命令：
+//
+//	XADD <stream>
+//	  [NOMKSTREAM]
+//	  [MAXLEN ... | MINID ...]
+//	  <* | id>
+//	  <field> <value> ...
+//
+// 说明：
+//   - args.ID 为空时，Redis 使用 "*" 自动生成递增 ID；
+//   - 返回值是新消息的 Stream ID；
+//   - 本封装主要使用 Stream、ID、Values 三个字段，
+//     未暴露裁剪、幂等生产等高级参数。
+func (c *RedisClient) XAdd(
+	ctx context.Context,
+	args *redis.XAddArgs,
+) (string, error) {
+	return c.rdb.XAdd(ctx, args).Result()
+}
+
+// XPendingExt 查询消费组 Pending 列表的详细信息。
+//
+// 原始命令：
+//
+//	XPENDING <stream> <group>
+//	  [IDLE <min-idle-time>]
+//	  <start> <end> <count>
+//	  [consumer]
+//
+// 返回的每项包含：
+//   - ID
+//   - Consumer
+//   - Idle
+//   - RetryCount（被投递/认领的次数）
+//
+// 典型用途：
+//   - 查某条消息的 DeliveryCount，判断是否超过 poison 阈值；
+//   - 监控最老 Pending 的年龄；
+//   - 排查消费者卡住或反复失败。
+//
+// 注意：
+//   - Start/End 是包含边界的 ID；
+//   - Count 是必填参数；
+//   - 查单条消息时使用 Start == End == id，Count = 1。
+func (c *RedisClient) XPendingExt(
+	ctx context.Context,
+	args *redis.XPendingExtArgs,
+) ([]redis.XPendingExt, error) {
+	return c.rdb.XPendingExt(ctx, args).Result()
+}
