@@ -10,6 +10,11 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+var (
+	ErrRatingVideoNotFound  = errors.New("rating target video not found")
+	ErrInvalidRatingCommand = errors.New("invalid rating command")
+)
+
 type RatingCommandPersistence interface {
 	Persist(ctx context.Context, command video.RatingCommand) (video.RatingPersisted, error)
 }
@@ -31,24 +36,24 @@ func (p *ratingCommandPersistence) Persist(ctx context.Context, command video.Ra
 	// 参数校验
 	if command.AccountID == 0 {
 		return video.RatingPersisted{},
-			errors.New("rating account id must be greater than zero")
+			ErrInvalidRatingCommand
 	}
 
 	if command.VideoID == 0 {
 		return video.RatingPersisted{},
-			errors.New("rating video id must be greater than zero")
+			ErrInvalidRatingCommand
 	}
 
 	if command.Version <= 0 {
 		return video.RatingPersisted{},
-			errors.New("rating version must be greater than zero")
+			ErrInvalidRatingCommand
 	}
 
 	switch command.Status {
 	case video.StatusNone, video.StatusLike, video.StatusDislike:
 	default:
 		return video.RatingPersisted{},
-			errors.New("invalid rating status")
+			ErrInvalidRatingCommand
 	}
 
 	var result video.RatingPersisted
@@ -58,10 +63,7 @@ func (p *ratingCommandPersistence) Persist(ctx context.Context, command video.Ra
 		var target video.Video
 		err := tx.Select("id").Where("id = ?", command.VideoID).First(&target).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return fmt.Errorf(
-				"rating target video not found: %d",
-				command.VideoID,
-			)
+			return ErrRatingVideoNotFound
 		}
 		if err != nil {
 			return err
@@ -116,7 +118,7 @@ func (p *ratingCommandPersistence) Persist(ctx context.Context, command video.Ra
 			}
 
 			if update.RowsAffected != 1 {
-				return fmt.Errorf("rating target video not found: %d", command.VideoID)
+				return fmt.Errorf("%w: %d", ErrRatingVideoNotFound, command.VideoID)
 			}
 		}
 
