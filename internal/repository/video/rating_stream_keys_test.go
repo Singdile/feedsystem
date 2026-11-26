@@ -59,12 +59,14 @@ func TestRatingKeySpaceKeysFor(t *testing.T) {
 	keys, err := keySpace.KeysFor(7, 10)
 	require.NoError(t, err)
 	require.Equal(t, RatingRedisKeys{
-		Shard:          0,
-		State:          "rating:{r0}:state:7:10",
-		CommandStream:  "rating:{r0}:commands",
-		PersistPending: "rating:{r0}:persist-pending",
-		FailedStream:   "rating:{r0}:commands:failed",
-		PendingMember:  "7:10",
+		RatingShardKeys: RatingShardKeys{
+			Shard:          0,
+			CommandStream:  "rating:{r0}:commands",
+			PersistPending: "rating:{r0}:persist-pending",
+			FailedStream:   "rating:{r0}:commands:failed",
+		},
+		State:         "rating:{r0}:state:7:10",
+		PendingMember: "7:10",
 	}, keys)
 }
 
@@ -108,6 +110,72 @@ func TestRatingKeySpaceShardIsStableAndInRange(t *testing.T) {
 	}
 
 	require.Greater(t, len(seen), 1)
+}
+
+func TestRatingKeySpaceKeysForShard(t *testing.T) {
+	keySpace, err := NewRatingKeySpace(4)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name  string
+		shard uint32
+		want  RatingShardKeys
+	}{
+		{
+			name:  "first shard",
+			shard: 0,
+			want: RatingShardKeys{
+				Shard:          0,
+				CommandStream:  "rating:{r0}:commands",
+				PersistPending: "rating:{r0}:persist-pending",
+				FailedStream:   "rating:{r0}:commands:failed",
+			},
+		},
+		{
+			name:  "last shard",
+			shard: 3,
+			want: RatingShardKeys{
+				Shard:          3,
+				CommandStream:  "rating:{r3}:commands",
+				PersistPending: "rating:{r3}:persist-pending",
+				FailedStream:   "rating:{r3}:commands:failed",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keys, err := keySpace.KeysForShard(tt.shard)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, keys)
+		})
+	}
+}
+
+func TestRatingKeySpaceKeysForShardRejectsOutOfRange(t *testing.T) {
+	keySpace, err := NewRatingKeySpace(4)
+	require.NoError(t, err)
+
+	for _, shard := range []uint32{4, 5, 100} {
+		_, err := keySpace.KeysForShard(shard)
+		require.Error(t, err)
+	}
+}
+
+func TestRatingKeySpaceKeysForMatchesShardKeys(t *testing.T) {
+	keySpace, err := NewRatingKeySpace(16)
+	require.NoError(t, err)
+
+	keys, err := keySpace.KeysFor(7, 10)
+	require.NoError(t, err)
+
+	shardKeys, err := keySpace.KeysForShard(keys.Shard)
+	require.NoError(t, err)
+
+	require.Equal(t, shardKeys, keys.RatingShardKeys)
+	require.Equal(t, keys.CommandStream, shardKeys.CommandStream)
+	require.Equal(t, keys.PersistPending, shardKeys.PersistPending)
+	require.Equal(t, keys.FailedStream, shardKeys.FailedStream)
 }
 
 func TestRatingCommandEventID(t *testing.T) {
