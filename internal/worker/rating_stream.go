@@ -83,6 +83,12 @@ func (c RatingStreamWorkerConfig) Validate() error {
 	if c.ClaimIdle <= c.PersistTimeout+c.FinalizeTimeout {
 		return errors.New("rating worker claim idle must exceed persist+finalize timeout")
 	}
+	if c.RepairInterval <= 0 {
+		return errors.New("rating worker repair interval must be greater than zero")
+	}
+	if c.RepairBatchSize <= 0 {
+		return errors.New("rating worker repair batch size must be greater than zero")
+	}
 	return nil
 }
 
@@ -133,6 +139,10 @@ func (w *ratingStreamWorker) Run(ctx context.Context) error {
 		s := uint32(shard)
 		w.wg.Go(func() { w.readLoop(ctx, s) })
 		w.wg.Go(func() { w.claimLoop(ctx, s) })
+	}
+
+	if w.repairer != nil {
+		w.wg.Go(func() { w.repairLoop(ctx) })
 	}
 	<-ctx.Done()
 	w.wg.Wait()
@@ -262,5 +272,28 @@ func (w *ratingStreamWorker) fail(ctx context.Context, shard uint32, msg video.R
 
 	if err := w.source.MoveToFailed(failctx, shard, msg, reason); err != nil {
 		log.Printf("rating move to failed: %v", err)
+	}
+}
+
+// 负责检查 state 没有发送到redis stream 的命令
+func (w *ratingStreamWorker) repairLoop(ctx context.Context) {
+	ticker := time.NewTicker(w.cfg.RepairInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			n, err := w.repairer.RepairBatch(ctx, w.cfg.RepairBatchSize)
+			if err != nil {
+				log.Printf("rating repair batch: %v", err)
+				continue
+			}
+
+			if n > 0 {
+				log.Printf("rating repair enqueued = %d", n)
+			}
+		}
 	}
 }

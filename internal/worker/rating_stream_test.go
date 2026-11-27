@@ -189,6 +189,30 @@ func (f *fakeRatingFinalizer) callCount() int {
 	return f.calls
 }
 
+type fakeRatingRepairer struct {
+	mu    sync.Mutex
+	calls int
+	on    func()
+}
+
+func (f *fakeRatingRepairer) RepairBatch(_ context.Context, _ int64) (int, error) {
+	f.mu.Lock()
+	f.calls++
+	hook := f.on
+	f.mu.Unlock()
+
+	if hook != nil {
+		hook()
+	}
+	return 1, nil
+}
+
+func (f *fakeRatingRepairer) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
 // ---------- helpers ----------
 
 func validRatingWorkerConfig() RatingStreamWorkerConfig {
@@ -266,6 +290,8 @@ func TestRatingStreamWorkerConfigValidate(t *testing.T) {
 				c.ClaimIdle = c.PersistTimeout + c.FinalizeTimeout
 			},
 		},
+		{name: "zero repair interval", mutate: func(c *RatingStreamWorkerConfig) { c.RepairInterval = 0 }},
+		{name: "zero repair batch", mutate: func(c *RatingStreamWorkerConfig) { c.RepairBatchSize = 0 }},
 	}
 
 	for _, tt := range tests {
@@ -550,4 +576,69 @@ func TestRatingStreamWorkerRunEnsureGroupError(t *testing.T) {
 	err := worker.Run(t.Context())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "redis unavailable")
+}
+
+// ---------- Repair ----------
+
+func newTestRatingWorkerWithRepairer(
+	t *testing.T,
+	repairer ratingRepairer,
+	cfg RatingStreamWorkerConfig,
+) *ratingStreamWorker {
+	t.Helper()
+
+	worker, err := NewRatingStreamWorker(
+		&fakeRatingStreamSource{},
+		&fakeRatingPersistence{},
+		&fakeRatingFinalizer{},
+		repairer,
+		cfg,
+	)
+	require.NoError(t, err)
+	return worker
+}
+
+func TestRatingStreamWorkerRepairLoop(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	repairer := &fakeRatingRepairer{on: cancel}
+
+	cfg := validRatingWorkerConfig()
+	cfg.RepairInterval = time.Millisecond
+
+	worker := newTestRatingWorkerWithRepairer(t, repairer, cfg)
+	worker.repairLoop(ctx)
+
+	require.GreaterOrEqual(t, repairer.callCount(), 1)
+}
+
+func TestRatingStreamWorkerRunStartsRepair(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	repairer := &fakeRatingRepairer{on: cancel}
+
+	cfg := validRatingWorkerConfig()
+	cfg.RepairInterval = time.Millisecond
+
+	worker := newTestRatingWorkerWithRepairer(t, repairer, cfg)
+
+	require.NoError(t, worker.Run(ctx))
+	require.GreaterOrEqual(t, repairer.callCount(), 1)
+}
+
+func TestRatingStreamWorkerRepairLoopStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	repairer := &fakeRatingRepairer{}
+
+	cfg := validRatingWorkerConfig()
+	cfg.RepairInterval = time.Millisecond
+
+	worker := newTestRatingWorkerWithRepairer(t, repairer, cfg)
+	worker.repairLoop(ctx)
+
+	require.Zero(t, repairer.callCount())
 }
