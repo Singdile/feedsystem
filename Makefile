@@ -9,12 +9,12 @@ all: tidy build build-worker
 # 3. 基础开发指令 (Build, Run, Test)
 build:
 	@echo "=> 🚀 正在构建二进制文件 [$(APP_NAME)]..."
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o ./bin/$(APP_NAME) ./cmd/main.go
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o ./bin/$(APP_NAME) ./cmd
 
 
 build-worker:
 	@echo "=> 🚀 正在构建二进制文件 [$(APP_WORKER)]..."
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o ./bin/$(APP_WORKER) ./cmd/worker/main.go
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o ./bin/$(APP_WORKER) ./cmd/worker
 
 
 build-cleanup:
@@ -24,7 +24,7 @@ build-cleanup:
 
 run:
 	@echo "=> ⚡ 正在启动应用..."
-	go run ./cmd/main.go
+	go run ./cmd
 
 test:
 	@echo "=> 🧪 正在执行全量单元测试..."
