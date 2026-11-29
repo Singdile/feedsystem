@@ -356,3 +356,25 @@ func (r *ratingRepo) NextRatingVersion(ctx context.Context, videoID, accountID u
 	}
 	return r.cache.IncrFrom(ctx, key, seed, ratingVersionTTL)
 }
+
+// GetRatingSeed 查询DB中用户对于视频的评价
+func (r *ratingRepo) GetRatingSeed(ctx context.Context, accountID, videoID uint) (video.RatingSeed, error) {
+	if accountID == 0 || videoID == 0 {
+		return video.RatingSeed{}, errors.New("invalid argument")
+	}
+
+	var row video.VideoRating
+	err := r.db.WithContext(ctx).
+		Select("status", "version").
+		Where("video_id = ? AND account_id = ?", videoID, accountID).
+		First(&row).Error
+
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return video.RatingSeed{Status: video.StatusNone, Version: 0}, nil
+	}
+	if err != nil {
+		return video.RatingSeed{}, err
+	}
+
+	return video.RatingSeed{Status: row.Status, Version: row.Version}, nil
+}

@@ -395,3 +395,53 @@ func TestNextRatingVersion_ReseedsFromDB(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(7), v)
 }
+
+func TestGetRatingSeed(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewRatingRepo(db, nil)
+
+	t.Run("无记录时返回 none/0", func(t *testing.T) {
+		seed, err := repo.GetRatingSeed(t.Context(), 7, 10)
+
+		require.NoError(t, err)
+		require.Equal(t, video.RatingSeed{
+			Status:  video.StatusNone,
+			Version: 0,
+		}, seed)
+	})
+
+	t.Run("返回 DB 中的状态与版本", func(t *testing.T) {
+		require.NoError(t, db.Create(&video.VideoRating{
+			VideoID:   10,
+			AccountID: 7,
+			Status:    video.StatusLike,
+			Version:   12,
+		}).Error)
+
+		seed, err := repo.GetRatingSeed(t.Context(), 7, 10)
+
+		require.NoError(t, err)
+		require.Equal(t, video.RatingSeed{
+			Status:  video.StatusLike,
+			Version: 12,
+		}, seed)
+	})
+
+	t.Run("参数非法时返回错误", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			accountID uint
+			videoID   uint
+		}{
+			{name: "zero account", accountID: 0, videoID: 10},
+			{name: "zero video", accountID: 7, videoID: 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				seed, err := repo.GetRatingSeed(t.Context(), tc.accountID, tc.videoID)
+
+				require.Error(t, err)
+				require.Equal(t, video.RatingSeed{}, seed)
+			})
+		}
+	})
+}
