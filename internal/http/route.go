@@ -2,6 +2,7 @@
 package http
 
 import (
+	"feedsystem/internal/config"
 	"feedsystem/internal/http/handler/feed"
 	"feedsystem/internal/http/handler/social"
 	"feedsystem/internal/http/handler/user"
@@ -17,6 +18,7 @@ import (
 	socialsvc "feedsystem/internal/service/social"
 	usersvc "feedsystem/internal/service/user"
 	videosvc "feedsystem/internal/service/video"
+	"log"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -52,6 +54,22 @@ func SetRouter(app *App) *gin.Engine {
 	videoQuerySvc := videosvc.NewVideoQueryService(videoReader, viewBuilder, videoRepo)
 	userSvc := usersvc.NewUserService(userRepo, app.Cache, socialRepo, videoRepo, ratingRepo)
 	ratingSvc := videosvc.NewRatingService(ratingRepo, videoRepo, mqRepo, popularityMQ, ratingRepo)
+	if config.Conf.RatingConfig.WriteMode == config.RatingWriteModeStream {
+		keySpace, err := videorepo.NewRatingKeySpace(config.Conf.RatingConfig.CommandShards)
+		if err != nil {
+			log.Fatalf("init rating keyspace: %v", err)
+		}
+
+		ratingStore, err := videorepo.NewRatingCommandStore(app.Cache, keySpace)
+		if err != nil {
+			log.Fatalf("init rating command store: %v", err)
+		}
+
+		ratingSvc = ratingSvc.WithRatingStore(ratingStore, ratingRepo)
+
+		log.Printf("rating command store enabled: shards=%d", config.Conf.RatingConfig.CommandShards)
+	}
+
 	commentSvc := videosvc.NewCommentService(commentRepo, commentMQ, videoRepo, popularityMQ)
 	socialSvc := socialsvc.NewSocialService(socialRepo, userRepo, socialMQ, followMaintainer)
 	feedSvc := feedsvc.NewFeedService(feedRepo, videoReader, videoRepo, ratingSvc, socialSvc, viewBuilder)
