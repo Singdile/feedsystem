@@ -33,11 +33,26 @@ type PopularityMQ interface {
 	UpdatePopularity(ctx context.Context, videoID uint, change float64) error
 }
 
+// 读写用户对于视频的评价(redis)
+type RatingStore interface {
+	Apply(ctx context.Context, accountID, videoID uint, status int8, seed *video.RatingSeed) (video.RatingAccepted, error)
+	GetState(ctx context.Context, accountID, videoID uint) (video.RatingState, error)
+	GetStates(ctx context.Context, accountID uint, videoIDs []uint) (map[uint]int8, error)
+}
+
+// 读用户对视频的评价(DB)
+type RatingSeedLoader interface {
+	GetRatingSeed(ctx context.Context, accountID, videoID uint) (video.RatingSeed, error)
+}
+
 type RatingService struct {
 	RateRepo     RateRepo
 	MQ           RatingMQ
 	PopularityMQ PopularityMQ
 	RatingCache  RatingCache
+
+	Store RatingStore
+	Seeds RatingSeedLoader
 }
 
 // NewRatingService 构造评价服务
@@ -50,8 +65,17 @@ func NewRatingService(repo RateRepo, dbRepo VideoDB, mq RatingMQ, popul Populari
 	}
 }
 
+func (s *RatingService) WithRatingStore(
+	store RatingStore,
+	seeds RatingSeedLoader,
+) *RatingService {
+	s.Store = store
+	s.Seeds = seeds
+	return s
+}
+
 // SetUserRating 接收用户id，视频id，rating status，对视频进行rating操作
-func (s *RatingService) SetUserRating(ctx context.Context, accountID, videoID uint, status int8) (stat int8, err error) {
+func (s *RatingService) SetUserRating(ctx context.Context, accountID, videoID uint, status int8) (int8, error) {
 	// 参数校验
 	if accountID == 0 || videoID == 0 {
 		return 0, apperrors.NewAppError(http.StatusBadRequest, "参数错误")
@@ -61,6 +85,35 @@ func (s *RatingService) SetUserRating(ctx context.Context, accountID, videoID ui
 		return 0, apperrors.NewAppError(http.StatusBadRequest, "参数错误")
 	}
 
+	// legacy 模式：没有注入 Rating Store
+	if s.Store == nil {
+		return s.setUserRatingLegacy(ctx, accountID, videoID, status)
+	}
+
+	// stream 模式：先不带 seed 尝试，state 缺失时再从 MySQL 取 seed 重试
+	accepted, err := s.Store.Apply(ctx, accountID, videoID, status, nil)
+	if errors.Is(err, video.ErrRatingStateMissing) {
+		if s.Seeds == nil {
+			return 0, errors.New("rating seed loader unavailable")
+		}
+
+		seed, seedErr := s.Seeds.GetRatingSeed(ctx, accountID, videoID)
+		if seedErr != nil {
+			return 0, seedErr
+		}
+
+		accepted, err = s.Store.Apply(ctx, accountID, videoID, status, &seed)
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	return accepted.Status, nil
+}
+
+// setUserRatingLegacy 是 write_mode=legacy 时的写入路径。
+// 保留它是为了支持配置回滚；stream 链路稳定后可以整体删除。
+func (s *RatingService) setUserRatingLegacy(ctx context.Context, accountID, videoID uint, status int8) (int8, error) {
 	// rating 取号
 	if s.RatingCache == nil {
 		return 0, errors.New("rating: version generator unavailable")
@@ -86,17 +139,16 @@ func (s *RatingService) SetUserRating(ctx context.Context, accountID, videoID ui
 	}
 
 	// 降级路径：直接DB写操作
-	err = s.RateRepo.SetRating(ctx, videoID, accountID, status, version)
-	if err != nil {
+	if err := s.RateRepo.SetRating(ctx, videoID, accountID, status, version); err != nil {
 		return 0, err
 	}
 
-	stat = status
 	// 如果rating 是 like，则增加热度
 	if status == video.StatusLike && s.PopularityMQ != nil {
 		s.PopularityMQ.UpdatePopularity(ctx, videoID, 1)
 	}
-	return stat, err
+
+	return status, nil
 }
 
 // GetUserRating 接收用户id，视频id，查询用户对视频的rating
@@ -105,41 +157,84 @@ func (s *RatingService) GetUserRating(ctx context.Context, accountID uint, video
 		return 0, apperrors.NewAppError(http.StatusBadRequest, "参数错误")
 	}
 
-	// 查看缓存中的用户评价
+	// stream mode
+	if s.Store != nil {
+		state, err := s.Store.GetState(ctx, accountID, videoID)
+		if err == nil {
+			return state.Status, nil
+		}
+
+		if !errors.Is(err, video.ErrRatingStateMissing) {
+			log.Printf("read state failed, fallback to DB: %v", err)
+		}
+
+		return s.RateRepo.GetRating(ctx, videoID, accountID)
+	}
+
+	// legacy:
 	if s.RatingCache != nil {
 		stats, err := s.RatingCache.GetRatingCache(ctx, accountID, videoID)
 		if err == nil {
 			return stats[0], nil
 		}
+
+		return s.RateRepo.GetRating(ctx, videoID, accountID)
 	}
 
-	// 当缓存失效的时候，直接查询DB
-	stat, err = s.RateRepo.GetRating(ctx, videoID, accountID)
-	if err != nil {
-		return 0, err
-	}
-
-	return stat, nil
+	return s.RateRepo.GetRating(ctx, videoID, accountID)
 }
 
 // GetUserRatings 接收用户id，视频ids，查询用户对一批视频的评价
-func (s *RatingService) GetUserRatings(ctx context.Context, accountID uint, videoID []uint) (stat map[uint]int8, err error) {
-	if accountID == 0 || len(videoID) == 0 {
+func (s *RatingService) GetUserRatings(ctx context.Context, accountID uint, videoIDs []uint) (stat map[uint]int8, err error) {
+	if accountID == 0 || len(videoIDs) == 0 {
 		return nil, apperrors.NewAppError(http.StatusBadRequest, "参数错误")
 	}
 
-	// 查看缓存中的用户评价
+	// stream mode
+	if s.Store != nil {
+		statuses, err := s.Store.GetStates(ctx, accountID, videoIDs)
+		if err != nil {
+			log.Printf("read rating states failed, fallback to DB: %v", err)
+			return s.RateRepo.GetRatings(ctx, videoIDs, accountID)
+		}
+
+		result := make(map[uint]int8, len(videoIDs))
+		missing := make([]uint, 0, len(videoIDs))
+
+		for _, id := range videoIDs {
+			if status, ok := statuses[id]; ok {
+				result[id] = status
+				continue
+			}
+			missing = append(missing, id)
+		}
+
+		if len(missing) > 0 {
+			dbStatuses, dbErr := s.RateRepo.GetRatings(ctx, missing, accountID)
+			if dbErr != nil {
+				return nil, dbErr
+			}
+
+			for _, id := range missing {
+				result[id] = dbStatuses[id]
+			}
+		}
+
+		return result, nil
+	}
+	// legacy 模式：Set → DB
 	if s.RatingCache != nil {
-		stats, err := s.RatingCache.GetRatingCache(ctx, accountID, videoID...)
+		stats, err := s.RatingCache.GetRatingCache(ctx, accountID, videoIDs...)
 		if err == nil {
-			statMap := make(map[uint]int8, len(videoID))
-			for i, v := range videoID {
+			statMap := make(map[uint]int8, len(videoIDs))
+			for i, v := range videoIDs {
 				statMap[v] = stats[i]
 			}
 			return statMap, nil
 		}
 	}
-	return s.RateRepo.GetRatings(ctx, videoID, accountID)
+
+	return s.RateRepo.GetRatings(ctx, videoIDs, accountID)
 }
 
 // ListLikedVideos 查询用户liked 的视频
