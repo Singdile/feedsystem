@@ -11,9 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-var ErrRatingStateMissing = errors.New(
-	"rating state missing",
-)
+var ErrRatingStateMissing = video.ErrRatingStateMissing
 
 var applyRatingScript = redis.NewScript(`
 local RESULT_OK = 0

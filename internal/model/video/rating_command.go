@@ -1,6 +1,13 @@
 package video
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+// ErrRatingStateMissing 表示 Redis 中还没有该用户对该视频的 State。
+// 调用方应读取 MySQL Seed 后重试写入。
+var ErrRatingStateMissing = errors.New("rating state missing")
 
 // RatingState 表示Redis中某个用户对某个视频的最新 Rating
 type RatingState struct {
