@@ -18,7 +18,7 @@ func newRatingStreamRepairerTest(
 
 	store, mr, keys := newRatingCommandStoreTest(t)
 
-	repairer, err := NewRatingStreamRepairer(store.cache, store.keySpace)
+	repairer, err := NewRatingStreamRepairer(store.cache, store.keySpace, time.Minute)
 	require.NoError(t, err)
 	repairer.now = func() time.Time { return time.UnixMilli(testRatingNowMillis) }
 
@@ -41,6 +41,7 @@ func seedRepairState(
 		"enqueued_version", strconv.FormatInt(enqueuedVersion, 10),
 		"persisted_version", strconv.FormatInt(persistedVersion, 10),
 		"updated_at", updatedAt,
+		"enqueued_at", updatedAt,
 	)
 
 	_, err := mr.ZAdd(keys.PersistPending, pendingScore, keys.PendingMember)
@@ -62,21 +63,28 @@ func TestNewRatingStreamRepairer(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("rejects nil cache", func(t *testing.T) {
-		repairer, err := NewRatingStreamRepairer(nil, keySpace)
+		repairer, err := NewRatingStreamRepairer(nil, keySpace, time.Minute)
 		require.Error(t, err)
 		require.Nil(t, repairer)
 	})
 
 	t.Run("rejects zero value keyspace", func(t *testing.T) {
 		cache, _ := newTestRedis(t)
-		repairer, err := NewRatingStreamRepairer(cache, RatingKeySpace{})
+		repairer, err := NewRatingStreamRepairer(cache, RatingKeySpace{}, time.Minute)
 		require.ErrorIs(t, err, ErrInvalidRatingCommandShards)
+		require.Nil(t, repairer)
+	})
+
+	t.Run("rejects zero persist sla", func(t *testing.T) {
+		cache, _ := newTestRedis(t)
+		repairer, err := NewRatingStreamRepairer(cache, keySpace, 0)
+		require.Error(t, err)
 		require.Nil(t, repairer)
 	})
 
 	t.Run("accepts valid dependencies", func(t *testing.T) {
 		cache, _ := newTestRedis(t)
-		repairer, err := NewRatingStreamRepairer(cache, keySpace)
+		repairer, err := NewRatingStreamRepairer(cache, keySpace, time.Minute)
 		require.NoError(t, err)
 		require.NotNil(t, repairer)
 		require.Len(t, repairer.offsets, 1)
@@ -300,4 +308,98 @@ func TestRatingStreamRepairerCursorAdvances(t *testing.T) {
 	entries, err := mr.Stream(keys.CommandStream)
 	require.NoError(t, err)
 	require.Len(t, entries, 2, "两轮应分别处理两个 member")
+}
+
+func TestRatingStreamRepairerSkipsWithinSLA(t *testing.T) {
+	repairer, mr, keys, _ := newRatingStreamRepairerTest(t)
+	enqueuedAt := strconv.FormatInt(testRatingNowMillis-1_000, 10)
+
+	seedRepairState(t, mr, keys, 1, 6, 6, 5, enqueuedAt, 6)
+
+	repaired, err := repairer.RepairBatch(t.Context(), 10)
+
+	require.NoError(t, err)
+	require.Zero(t, repaired)
+	require.False(t, mr.Exists(keys.CommandStream))
+}
+
+func TestRatingStreamRepairerRepairsAfterSLA(t *testing.T) {
+	repairer, mr, keys, _ := newRatingStreamRepairerTest(t)
+	enqueuedAt := strconv.FormatInt(testRatingNowMillis-61_000, 10)
+
+	seedRepairState(t, mr, keys, 1, 6, 6, 5, enqueuedAt, 6)
+
+	repaired, err := repairer.RepairBatch(t.Context(), 10)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, repaired)
+
+	values := onlyStreamValues(t, mr, keys.CommandStream)
+	require.Equal(t, "6", values["version"])
+	require.Equal(
+		t,
+		strconv.FormatInt(testRatingNowMillis, 10),
+		mr.HGet(keys.State, "enqueued_at"),
+		"补发后应刷新 enqueued_at",
+	)
+}
+
+func TestRatingStreamRepairerUsesUpdatedAtWhenEnqueuedAtMissing(t *testing.T) {
+	repairer, mr, keys, _ := newRatingStreamRepairerTest(t)
+	updatedAt := strconv.FormatInt(testRatingNowMillis-1_000, 10)
+
+	seedRepairState(t, mr, keys, 1, 6, 6, 5, updatedAt, 6)
+	mr.HDel(keys.State, "enqueued_at")
+
+	repaired, err := repairer.RepairBatch(t.Context(), 10)
+
+	require.NoError(t, err)
+	require.Zero(t, repaired)
+	require.False(t, mr.Exists(keys.CommandStream))
+}
+
+func TestRatingStreamRepairerRepairsWhenAllTimestampsMissing(t *testing.T) {
+	repairer, mr, keys, _ := newRatingStreamRepairerTest(t)
+
+	seedRepairState(t, mr, keys, 1, 6, 6, 5, "", 6)
+
+	repaired, err := repairer.RepairBatch(t.Context(), 10)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, repaired)
+
+	entries, err := mr.Stream(keys.CommandStream)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+func TestRatingStreamRepairerClearsPersistedPending(t *testing.T) {
+	repairer, mr, keys, _ := newRatingStreamRepairerTest(t)
+	enqueuedAt := strconv.FormatInt(testRatingNowMillis, 10)
+
+	seedRepairState(t, mr, keys, 1, 6, 6, 6, enqueuedAt, 6)
+
+	repaired, err := repairer.RepairBatch(t.Context(), 10)
+
+	require.NoError(t, err)
+	require.Zero(t, repaired)
+	require.False(t, mr.Exists(keys.CommandStream))
+	require.False(t, mr.Exists(keys.PersistPending), "已落库的 member 应被清理")
+}
+
+func TestRatingStreamRepairerRejectsPersistedAhead(t *testing.T) {
+	repairer, mr, keys, _ := newRatingStreamRepairerTest(t)
+	enqueuedAt := strconv.FormatInt(testRatingNowMillis, 10)
+
+	seedRepairState(t, mr, keys, 1, 6, 6, 7, enqueuedAt, 6)
+
+	repaired, err := repairer.RepairBatch(t.Context(), 10)
+
+	require.NoError(t, err)
+	require.Zero(t, repaired)
+	require.False(t, mr.Exists(keys.CommandStream))
+
+	members, err := mr.ZMembers(keys.PersistPending)
+	require.NoError(t, err)
+	require.Len(t, members, 1, "状态损坏时不能清理 pending")
 }

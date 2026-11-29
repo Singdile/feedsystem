@@ -43,7 +43,8 @@ local RESULT_INVALID_STATE    = 4
 local member    = ARGV[1]
 local accountID = ARGV[2]
 local videoID   = ARGV[3]
-local nowMillis = ARGV[4]
+local nowMillis = tonumber(ARGV[4])
+local persistSLAMillis = tonumber(ARGV[5])
 
 -- 1. 这个 member 还有持久化责任吗？
 local pendingScore = redis.call('ZSCORE', KEYS[3], member)
@@ -57,7 +58,9 @@ local state = redis.call('HMGET', KEYS[1],
     'version',
     'enqueued_version',
     'persisted_version',
-    'updated_at')
+    'updated_at',
+    'enqueued_at'
+)
 
 if not state[1] then
     return {RESULT_STATE_MISSING, tonumber(pendingScore)}
@@ -68,6 +71,7 @@ local version          = tonumber(state[2])
 local enqueuedVersion  = tonumber(state[3]) or 0
 local persistedVersion = tonumber(state[4]) or 0
 local updatedAt        = state[5]
+local enqueuedAtRaw    = state[6]
 
 -- 3. State 合法性
 if not status or not version or version <= 0 then
@@ -85,12 +89,29 @@ end
 
 -- MySQL 不能领先于 State
 if persistedVersion > version then
-    return {RESULT_INVALID_STATE, tonumber(pendingScore)}
+ return {RESULT_INVALID_STATE, tonumber(pendingScore)}
+end
+
+-- 已经落库：清理残留 pending
+if persistedVersion == version then
+    redis.call('ZREM', KEYS[3], member)
+    return {RESULT_OK, persistedVersion}
 end
 
 -- 4. 核心判断：最新版本已经在 Stream 里了吗？
-if enqueuedVersion >= version then
-    return {RESULT_ALREADY_ENQUEUED, enqueuedVersion}
+local needRepair = version > enqueuedVersion
+
+if not needRepair then
+   -- 已经入队，但是时间超过 SLA： 消息可能丢失
+   local enqueuedAt = tonumber(enqueuedAtRaw) or tonumber(updatedAt) or 0
+
+   if enqueuedAt == 0 or (nowMillis - enqueuedAt) >= persistSLAMillis then
+      needRepair = true
+   end
+end
+
+if not needRepair then
+   return {RESULT_ALREADY_ENQUEUED,enqueuedVersion}
 end
 
 -- 5. 补发命令
@@ -121,20 +142,25 @@ type RatingStreamRepair interface {
 }
 
 type ratingStreamRepairer struct {
-	cache    *data.RedisClient
-	keySpace RatingKeySpace
-	now      func() time.Time
-	offsets  []int64 // repair 游标，每次查看persist-pending 从什么位置开始
+	cache      *data.RedisClient
+	keySpace   RatingKeySpace
+	now        func() time.Time
+	offsets    []int64       // repair 游标，每次查看persist-pending 从什么位置开始
+	persistSLA time.Duration // persist 允许的最长时间，超过之后要补发命令
 }
 
-func NewRatingStreamRepairer(cache *data.RedisClient, keySpace RatingKeySpace) (*ratingStreamRepairer, error) {
+func NewRatingStreamRepairer(cache *data.RedisClient, keySpace RatingKeySpace, persistSLA time.Duration) (*ratingStreamRepairer, error) {
 	if cache == nil {
 		return nil, errors.New("redis not ready")
+	}
+
+	if persistSLA <= 0 {
+		return nil, errors.New("rating persist sla must be greater than zero")
 	}
 	if keySpace.commandShards == 0 {
 		return nil, ErrInvalidRatingCommandShards
 	}
-	return &ratingStreamRepairer{cache: cache, keySpace: keySpace, now: time.Now, offsets: make([]int64, keySpace.commandShards)}, nil
+	return &ratingStreamRepairer{cache: cache, keySpace: keySpace, now: time.Now, offsets: make([]int64, keySpace.commandShards), persistSLA: persistSLA}, nil
 }
 
 func (r *ratingStreamRepairer) RepairBatch(ctx context.Context, limit int64) (int, error) {
@@ -186,7 +212,7 @@ func (r *ratingStreamRepairer) RepairBatch(ctx context.Context, limit int64) (in
 			}
 
 			scriptKeys := []string{keys.State, keys.CommandStream, keys.PersistPending}
-			args := []any{item.Member, accountID, videoID, nowMillis}
+			args := []any{item.Member, accountID, videoID, nowMillis, r.persistSLA.Milliseconds()}
 			result, err := r.cache.RunScript(ctx, repairRatingCommandScript, scriptKeys, args...)
 
 			if err != nil {

@@ -70,7 +70,7 @@ func initRatingStreamWorker(
 		return fmt.Errorf("init rating stream source: %w", err)
 	}
 
-	repairer, err := video.NewRatingStreamRepairer(rdb, keySpace)
+	repairer, err := video.NewRatingStreamRepairer(rdb, keySpace, ratingCfg.PersistSLA)
 	if err != nil {
 		return fmt.Errorf("init rating repairer: %w", err)
 	}
