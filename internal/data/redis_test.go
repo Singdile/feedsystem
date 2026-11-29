@@ -102,3 +102,72 @@ func TestIncrFrom(t *testing.T) {
 		require.True(t, ttl > 0 && ttl <= time.Hour, "ttl=%v", ttl)
 	})
 }
+
+func TestHGetAll(t *testing.T) {
+	t.Run("key 不存在时返回空 map", func(t *testing.T) {
+		cache, _ := newRedisTest(t)
+
+		values, err := cache.HGetAll(t.Context(), cache.Key("hash:missing"))
+
+		require.NoError(t, err)
+		require.Empty(t, values)
+	})
+
+	t.Run("返回全部字段", func(t *testing.T) {
+		cache, mr := newRedisTest(t)
+		key := cache.Key("hash:existing")
+		mr.HSet(key, "a", "1", "b", "2")
+
+		values, err := cache.HGetAll(t.Context(), key)
+
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{"a": "1", "b": "2"}, values)
+	})
+}
+
+func TestHMGetFields(t *testing.T) {
+	t.Run("空 keys 不访问 Redis", func(t *testing.T) {
+		cache, _ := newRedisTest(t)
+
+		rows, err := cache.HMGetFields(t.Context(), nil, "status")
+
+		require.NoError(t, err)
+		require.Nil(t, rows)
+	})
+
+	t.Run("混合存在与不存在的 key", func(t *testing.T) {
+		cache, mr := newRedisTest(t)
+		existing := cache.Key("hash:1")
+		missing := cache.Key("hash:2")
+		partial := cache.Key("hash:3")
+
+		mr.HSet(existing, "status", "1", "version", "6")
+		mr.HSet(partial, "status", "-1")
+
+		rows, err := cache.HMGetFields(
+			t.Context(),
+			[]string{existing, missing, partial},
+			"status", "version",
+		)
+
+		require.NoError(t, err)
+		require.Len(t, rows, 3)
+		require.Equal(t, []any{"1", "6"}, rows[0])
+		require.Equal(t, []any{nil, nil}, rows[1])
+		require.Equal(t, []any{"-1", nil}, rows[2])
+	})
+
+	t.Run("redis 错误时返回错误", func(t *testing.T) {
+		cache, mr := newRedisTest(t)
+		mr.SetError("boom")
+
+		rows, err := cache.HMGetFields(
+			t.Context(),
+			[]string{cache.Key("hash:1")},
+			"status",
+		)
+
+		require.Error(t, err)
+		require.Nil(t, rows)
+	})
+}

@@ -532,3 +532,36 @@ func (c *RedisClient) XPendingExt(
 ) ([]redis.XPendingExt, error) {
 	return c.rdb.XPendingExt(ctx, args).Result()
 }
+
+// HGetAll 读取整个 Hash；key 不存在时返回空 map。
+func (c *RedisClient) HGetAll(ctx context.Context, key string) (map[string]string, error) {
+	return c.rdb.HGetAll(ctx, key).Result()
+}
+
+// HMGetFields 批量读取多个 Hash 的指定字段，一次 pipeline 完成。
+// 返回与 keys 等长的二维数组；key 不存在时对应元素为 nil 值 slice。
+func (c *RedisClient) HMGetFields(
+	ctx context.Context,
+	keys []string,
+	fields ...string,
+) ([][]any, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+
+	pipe := c.rdb.Pipeline()
+	cmds := make([]*redis.SliceCmd, len(keys))
+	for i, key := range keys {
+		cmds[i] = pipe.HMGet(ctx, key, fields...)
+	}
+
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, err
+	}
+
+	results := make([][]any, len(keys))
+	for i, cmd := range cmds {
+		results[i] = cmd.Val()
+	}
+	return results, nil
+}
