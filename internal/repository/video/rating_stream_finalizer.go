@@ -184,6 +184,10 @@ local acked = redis.call(
     streamID
 )
 
+-- 已成功落库，删除 Stream Entry，避免 Stream 无限增长。
+-- XDEL 对不存在的 ID 是 no-op，重复 Finalize 安全。
+redis.call('XDEL', KEYS[3], streamID)
+
 return {
     RESULT_OK,
     effectivePersistedVersion,

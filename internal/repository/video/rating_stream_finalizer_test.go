@@ -499,3 +499,52 @@ func requireRatingPendingCount(
 	require.NoError(t, err)
 	require.Equal(t, want, pending.Count)
 }
+
+func TestRatingCommandFinalizerDeletesStreamEntry(t *testing.T) {
+	finalizer, _, raw, keys := newRatingCommandFinalizerTest(t)
+	seedRatingFinalizeState(t, raw, keys, 5, 4)
+	require.NoError(t, raw.ZAdd(t.Context(), keys.PersistPending, redis.Z{
+		Score:  5,
+		Member: keys.PendingMember,
+	}).Err())
+	streamID := putRatingMessageInPEL(t, raw, keys)
+
+	require.Equal(
+		t,
+		int64(1),
+		raw.XLen(t.Context(), keys.CommandStream).Val(),
+		"Finalize 前消息应存在",
+	)
+
+	first, err := finalizer.Finalize(
+		t.Context(),
+		testRatingAccountID,
+		testRatingVideoID,
+		5,
+		streamID,
+	)
+	require.NoError(t, err)
+	require.True(t, first.Acked)
+	require.Equal(
+		t,
+		int64(0),
+		raw.XLen(t.Context(), keys.CommandStream).Val(),
+		"落库后应删除 Stream Entry，避免无限增长",
+	)
+
+	// 重复 Finalize 不应报错，也不应重新创建消息。
+	second, err := finalizer.Finalize(
+		t.Context(),
+		testRatingAccountID,
+		testRatingVideoID,
+		5,
+		streamID,
+	)
+	require.NoError(t, err)
+	require.False(t, second.Acked)
+	require.Equal(
+		t,
+		int64(0),
+		raw.XLen(t.Context(), keys.CommandStream).Val(),
+	)
+}
