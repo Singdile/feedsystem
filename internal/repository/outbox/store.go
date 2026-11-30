@@ -10,60 +10,55 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-type OutboxRepo struct {
+type Repo[T any] struct {
 	db *gorm.DB
 }
 
-func NewOutboxRepo(db *gorm.DB) *OutboxRepo {
-	return &OutboxRepo{
-		db: db,
-	}
+func NewRepo[T any](db *gorm.DB) *Repo[T] {
+	return &Repo[T]{db: db}
 }
 
-// Claim 认领一批待发布的记录
-// 并发安全，使用skip locked
-func (s *OutboxRepo) Claim(ctx context.Context, limit, maxAttempts int) ([]outboxmodel.Msg, error) {
-	var msgs []outboxmodel.Msg
-
+func (s *Repo[T]) Claim(ctx context.Context, limit, maxAttempts int) ([]T, error) {
+	var rows []T
 	now := time.Now()
 
-	// 开启认领事务
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("status = ? AND (next_retry_at IS NULL OR next_retry_at <= ?) AND attempts < ?", outboxmodel.StatusPending, now, maxAttempts).Order("create_time ASC,id ASC").Limit(limit).Find(&msgs).Error
+		var ids []uint
+
+		// 先锁id
+		err := tx.Model(new(T)).Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where("status = ? AND (next_retry_at IS NULL OR next_retry_at <= ?) AND attempts < ?", outboxmodel.StatusPending, now, maxAttempts).Order("id ASC").Limit(limit).Pluck("id", &ids).Error
+
 		if err != nil {
 			return err
 		}
 
-		if len(msgs) == 0 {
+		if len(ids) == 0 {
+			rows = nil
 			return nil
 		}
 
-		ids := make([]uint, 0, len(msgs))
-		for _, m := range msgs {
-			ids = append(ids, m.ID)
-		}
-
-		return tx.Model(&outboxmodel.Msg{}).Where("id IN (?)", ids).Updates(map[string]any{
+		if err := tx.Model(new(T)).Where("id IN ?", ids).Updates(map[string]any{
 			"status":     outboxmodel.StatusPublishing,
 			"claimed_at": now,
 			"attempts":   gorm.Expr("attempts + 1"),
-			"last_error": nil,
-		}).Error
+			"last_error": "",
+		}).Error; err != nil {
+			return err
+		}
+
+		return tx.Model(new(T)).Where("id IN ?", ids).Order("id ASC").Find(&rows).Error
 	})
 
 	if err != nil {
 		return nil, err
 	}
+	return rows, nil
 
-	for i := range msgs {
-		msgs[i].Attempts++
-	}
-	return msgs, nil
 }
 
-// MarkDone 标记事件发送成功
-func (s *OutboxRepo) MarkDone(ctx context.Context, id uint) error {
-	return s.db.WithContext(ctx).Model(&outboxmodel.Msg{}).
+func (s *Repo[T]) MarkDone(ctx context.Context, id uint) error {
+	return s.db.WithContext(ctx).Model(new(T)).
 		Where("id = ? AND status = ?", id, outboxmodel.StatusPublishing).
 		Updates(map[string]any{
 			"status":        outboxmodel.StatusDone,
@@ -72,10 +67,12 @@ func (s *OutboxRepo) MarkDone(ctx context.Context, id uint) error {
 		}).Error
 }
 
-// MarkFailed 发布失败后的状态标记
-// 有重试机会 retryAfter > 0 => 状态变为 pending,等待下一次处理
-// 没有重试机会，标记为Failed
-func (s *OutboxRepo) MarkFailed(ctx context.Context, id uint, retryAfter time.Duration, cause error) error {
+func (s *Repo[T]) MarkFailed(
+	ctx context.Context,
+	id uint,
+	retryAfter time.Duration,
+	cause error,
+) error {
 	lastErr := ""
 	if cause != nil {
 		lastErr = truncate(cause.Error(), 512)
@@ -94,9 +91,32 @@ func (s *OutboxRepo) MarkFailed(ctx context.Context, id uint, retryAfter time.Du
 		updates["next_retry_at"] = nil
 	}
 
-	return s.db.WithContext(ctx).Model(&outboxmodel.Msg{}).
+	return s.db.WithContext(ctx).Model(new(T)).
 		Where("id = ? AND status = ?", id, outboxmodel.StatusPublishing).
 		Updates(updates).Error
+}
+
+func (s *Repo[T]) Reclaim(
+	ctx context.Context,
+	olderThan time.Duration,
+	maxAttempts int,
+) (int64, error) {
+	cutoff := time.Now().Add(-olderThan)
+
+	res := s.db.WithContext(ctx).Model(new(T)).
+		Where("status = ? AND claimed_at < ?", outboxmodel.StatusPublishing, cutoff).
+		Updates(map[string]any{
+			"status": gorm.Expr(
+				"IF(attempts >= ?, ?, ?)",
+				maxAttempts,
+				outboxmodel.StatusFailed,
+				outboxmodel.StatusPending,
+			),
+			"claimed_at":    nil,
+			"next_retry_at": nil,
+		})
+
+	return res.RowsAffected, res.Error
 }
 
 func truncate(s string, n int) string {
@@ -107,18 +127,14 @@ func truncate(s string, n int) string {
 	return string(r[:n])
 }
 
-// Reclaim 清理长期处以 Publishing 的任务
-func (s *OutboxRepo) Reclaim(ctx context.Context, olderThan time.Duration, maxAttempts int) (int64, error) {
-	cutoff := time.Now().Add(-olderThan)
+type OutboxRepo = Repo[outboxmodel.Msg]
 
-	res := s.db.WithContext(ctx).Model(&outboxmodel.Msg{}).
-		Where("status = ? AND claimed_at < ?", outboxmodel.StatusPublishing, cutoff).
-		Updates(map[string]any{
-			"status": gorm.Expr("IF(attempts >= ?, ?, ?)",
-				maxAttempts, outboxmodel.StatusFailed, outboxmodel.StatusPending),
-			"claimed_at":    nil,
-			"next_retry_at": nil,
-		})
+func NewOutboxRepo(db *gorm.DB) *OutboxRepo {
+	return NewRepo[outboxmodel.Msg](db)
+}
 
-	return res.RowsAffected, res.Error
+type RatingOutboxRepo = Repo[outboxmodel.RatingOutbox]
+
+func NewRatingOutboxRepo(db *gorm.DB) *RatingOutboxRepo {
+	return NewRepo[outboxmodel.RatingOutbox](db)
 }

@@ -39,7 +39,10 @@ func newOutboxTestDB(t *testing.T) *gorm.DB {
 
 	db, err := data.NewDB(base)
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&outboxmodel.Msg{}))
+	require.NoError(t, db.AutoMigrate(
+		&outboxmodel.Msg{},
+		&outboxmodel.RatingOutbox{},
+	))
 
 	t.Cleanup(func() {
 		data.CloseDB(db)
