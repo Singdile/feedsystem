@@ -12,8 +12,10 @@ import (
 )
 
 const (
-	outboxBackoffBase = time.Second
-	outboxBackoffMax  = 5 * time.Minute
+	outboxBackoffBase          = time.Second
+	outboxBackoffMax           = 5 * time.Minute
+	defaultOutboxRetention     = 7 * 24 * time.Hour
+	defaultOutboxPurgeInterval = time.Hour
 )
 
 type OutboxStore interface {
@@ -28,6 +30,8 @@ type OutboxStore interface {
 
 	// 清除一些长时间未处理完成的任务
 	Reclaim(ctx context.Context, olderThan time.Duration, maxAttempts int) (int64, error)
+
+	DeleteDoneBefore(ctx context.Context, before time.Time) (int64, error)
 }
 
 type OutboxConfig struct {
@@ -36,6 +40,8 @@ type OutboxConfig struct {
 	PollInterval   time.Duration // 批处理间隔
 	ReclaimAfter   time.Duration // 认领超时阈值：publishing 超过该时长视为持有者已死亡
 	MaxAttempts    int           // 最大重试发布次数
+	Retention      time.Duration //done 记录保持多久
+	PurgeInterval  time.Duration // 多久执行一次清理
 }
 
 type OutboxPoller struct {
@@ -61,14 +67,34 @@ func NewOutboxPoller(store OutboxStore, pub messaging.Publisher, cfg OutboxConfi
 		cfg.MaxAttempts = 10
 	}
 
+	if cfg.Retention <= 0 {
+		cfg.Retention = defaultOutboxRetention
+	}
+
+	if cfg.PurgeInterval <= 0 {
+		cfg.PurgeInterval = defaultOutboxPurgeInterval
+	}
 	return &OutboxPoller{store: store, pub: pub, cfg: cfg}
 }
 
 // Run 阻塞运行，直到ctx取消
 func (p *OutboxPoller) Run(ctx context.Context) {
+	var lastPurge time.Time
 	for {
 		if ctx.Err() != nil {
 			return
+		}
+
+		// 清理done事件
+		if time.Since(lastPurge) >= p.cfg.PurgeInterval {
+			cutoff := time.Now().Add(-p.cfg.Retention)
+			n, err := p.store.DeleteDoneBefore(ctx, cutoff)
+			if err != nil {
+				log.Printf("outbox: purge done failed: %v", err)
+			} else if n > 0 {
+				log.Printf("outbox: purged %d done records", n)
+			}
+			lastPurge = time.Now()
 		}
 
 		// 检查 publisher 是否可用

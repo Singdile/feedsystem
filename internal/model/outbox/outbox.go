@@ -22,10 +22,10 @@ type Msg struct {
 	VideoID   uint   `gorm:"index"`
 	AuthorID  uint   `gorm:"index"`
 
-	CreateTime time.Time `gorm:"autoCreateTime;index:idx_outbox_claim,priority:2"`
+	CreateTime time.Time `gorm:"autoCreateTime;index:idx_outbox_claim,priority:2;index:idx_outbox_done,priority:2"`
 
 	// pending / publishing / done / failed
-	Status string `gorm:"type:varchar(20);not null;default:pending;index:idx_outbox_claim,priority:1"`
+	Status string `gorm:"type:varchar(20);not null;default:pending;index:idx_outbox_claim,priority:1;index:idx_outbox_done,priority:1"`
 
 	// 已被认领发布的次数（认领时 +1，成功/失败/崩溃都计数）
 	Attempts int `gorm:"not null;default:0"`

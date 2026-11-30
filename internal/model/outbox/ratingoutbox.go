@@ -14,14 +14,14 @@ type RatingOutbox struct {
 	OldStatus int8 `gorm:"not null"`
 	NewStatus int8 `gorm:"not null"`
 
-	Status      string     `gorm:"type:varchar(20);not null;default:pending;index:idx_rating_outbox_claim,priority:1"`
+	Status      string     `gorm:"type:varchar(20);not null;default:pending;index:idx_rating_outbox_claim,priority:1;index:idx_rating_outbox_done,priority:1"`
 	Attempts    int        `gorm:"not null;default:0"`
 	NextRetryAt *time.Time `gorm:"type:datetime(3);index:idx_rating_outbox_claim,priority:2"`
 	ClaimedAt   *time.Time `gorm:"type:datetime(3)"`
 	LastError   string     `gorm:"type:varchar(512);not null;default:''"`
 
 	OccurredAt time.Time `gorm:"type:datetime(3);not null"`
-	CreatedAt  time.Time `gorm:"type:datetime(3);not null;autoCreateTime"`
+	CreatedAt  time.Time `gorm:"type:datetime(3);not null;autoCreateTime;index:idx_rating_outbox_done,priority:2"`
 }
 
 func (RatingOutbox) TableName() string { return "rating_outbox" }

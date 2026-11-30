@@ -27,6 +27,7 @@ type fakeOutboxStore struct {
 	failed   []failedCall
 	claims   int
 	reclaims int
+	purges   int
 	claimErr error
 	doneCh   chan uint
 }
@@ -70,6 +71,13 @@ func (f *fakeOutboxStore) Reclaim(ctx context.Context, olderThan time.Duration, 
 	return 0, nil
 }
 
+func (f *fakeOutboxStore) DeleteDoneBefore(ctx context.Context, before time.Time) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.purges++
+	return 0, nil
+}
+
 func (f *fakeOutboxStore) claimCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -80,6 +88,12 @@ func (f *fakeOutboxStore) reclaimCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.reclaims
+}
+
+func (f *fakeOutboxStore) purgeCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.purges
 }
 
 func (f *fakeOutboxStore) doneIDs() []uint {
@@ -259,6 +273,29 @@ func TestOutboxPollerReclaims(t *testing.T) {
 	}, time.Second, 5*time.Millisecond)
 
 	stopOutboxPoller(t, cancel, done)
+}
+
+func TestOutboxPollerPurgesDone(t *testing.T) {
+	store := &fakeOutboxStore{}
+
+	cfg := outboxTestConfig()
+	cfg.Retention = time.Hour
+	cfg.PurgeInterval = time.Millisecond
+
+	cancel, done := startOutboxPoller(t, store, &fakePublisher{}, cfg)
+
+	require.Eventually(t, func() bool {
+		return store.purgeCount() > 0
+	}, time.Second, 5*time.Millisecond)
+
+	stopOutboxPoller(t, cancel, done)
+}
+
+func TestOutboxPollerDefaultPurgeConfig(t *testing.T) {
+	poller := NewOutboxPoller(&fakeOutboxStore{}, &fakePublisher{}, OutboxConfig{})
+
+	require.Equal(t, defaultOutboxRetention, poller.cfg.Retention)
+	require.Equal(t, defaultOutboxPurgeInterval, poller.cfg.PurgeInterval)
 }
 
 func TestOutboxPollerStopsOnCancel(t *testing.T) {

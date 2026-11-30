@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	outboxmodel "feedsystem/internal/model/outbox"
@@ -11,11 +12,12 @@ import (
 )
 
 type Repo[T any] struct {
-	db *gorm.DB
+	db             *gorm.DB
+	doneTimeColumn string
 }
 
-func NewRepo[T any](db *gorm.DB) *Repo[T] {
-	return &Repo[T]{db: db}
+func NewRepo[T any](db *gorm.DB, doneTimeColumn string) *Repo[T] {
+	return &Repo[T]{db: db, doneTimeColumn: doneTimeColumn}
 }
 
 func (s *Repo[T]) Claim(ctx context.Context, limit, maxAttempts int) ([]T, error) {
@@ -97,8 +99,12 @@ func (s *Repo[T]) MarkFailed(
 }
 
 func (s *Repo[T]) DeleteDoneBefore(ctx context.Context, before time.Time) (int64, error) {
+	if s.doneTimeColumn != "created_at" && s.doneTimeColumn != "create_time" {
+		return 0, fmt.Errorf("unsupported done time column %q", s.doneTimeColumn)
+	}
+
 	res := s.db.WithContext(ctx).
-		Where("status = ? AND created_at < ?", outboxmodel.StatusDone, before).
+		Where("status = ? AND "+s.doneTimeColumn+"< ?", outboxmodel.StatusDone, before).
 		Delete(new(T))
 
 	return res.RowsAffected, res.Error
@@ -138,11 +144,11 @@ func truncate(s string, n int) string {
 type OutboxRepo = Repo[outboxmodel.Msg]
 
 func NewOutboxRepo(db *gorm.DB) *OutboxRepo {
-	return NewRepo[outboxmodel.Msg](db)
+	return NewRepo[outboxmodel.Msg](db, "create_time")
 }
 
 type RatingOutboxRepo = Repo[outboxmodel.RatingOutbox]
 
 func NewRatingOutboxRepo(db *gorm.DB) *RatingOutboxRepo {
-	return NewRepo[outboxmodel.RatingOutbox](db)
+	return NewRepo[outboxmodel.RatingOutbox](db, "created_at")
 }
