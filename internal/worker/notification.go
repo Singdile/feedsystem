@@ -33,6 +33,13 @@ func NotificationHandler(db *gorm.DB, hub NotificationHub, cache *data.RedisClie
 
 		// 通知队列消费 rating / comment / social 三类事件
 		switch env.Type {
+		case messaging.EventTypeRatingChanged:
+			err := retryWithBackOffCtx(ctx, 3, time.Second, func() error { return processRatingChanged(ctx, db, cache, hub, env) })
+			if err != nil {
+				log.Printf("notification rating.changed failed: %v", err)
+			}
+
+			return msg.Accept(ctx)
 		case messaging.EventTypeRating, messaging.EventTypeComment, messaging.EventTypeSocial:
 		default:
 			log.Printf("notification: drop unexpected event type: %q", env.Type)
@@ -113,12 +120,21 @@ func processLike(ctx context.Context, db *gorm.DB, cache *data.RedisClient, hub 
 	}
 
 	// 查询视频作者id
-	var authorID uint
-	err := db.WithContext(ctx).Model(&video.Video{}).Select("author_id").Where("id = ?", likeEvent.VideoID).Scan(&authorID).Error
+	var target video.Video
+	err := db.WithContext(ctx).
+		Select("author_id").
+		Where("id = ?", likeEvent.VideoID).
+		Take(&target).Error
+
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil // 视频已删除，不再产生通知
+	}
 	if err != nil {
 		log.Printf("notificaton error,cannot find author_id,error :%v", err)
 		return err
 	}
+
+	authorID := target.AuthorID
 
 	if likeEvent.AccountID == authorID { // 不能自己给自己点赞
 		return nil
@@ -296,4 +312,55 @@ func createNotification(ctx context.Context, db *gorm.DB, notif *account.Notific
 	}
 
 	return true, nil
+}
+func processRatingChanged(
+	ctx context.Context,
+	db *gorm.DB,
+	cache *data.RedisClient,
+	hub NotificationHub,
+	env *messaging.Envelope,
+) error {
+	var event video.RatingChangedEvent
+	if err := json.Unmarshal(env.Payload, &event); err != nil {
+		return nil
+	}
+
+	// 只有“变成 like”才产生点赞通知
+	if event.NewStatus != video.StatusLike || event.OldStatus == video.StatusLike {
+		return nil
+	}
+
+	var target video.Video
+	if err := db.WithContext(ctx).
+		Model(&video.Video{}).
+		Select("author_id").
+		Where("id = ?", event.VideoID).
+		Take(&target).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil // 视频已删除，不再产生通知
+		}
+		return err
+	}
+
+	if event.AccountID == target.AuthorID {
+		return nil
+	}
+
+	notif := account.Notification{
+		RecipientID:   target.AuthorID,
+		SenderID:      event.AccountID,
+		Type:          "like",
+		TargetID:      event.VideoID,
+		Content:       "点赞了你的视频",
+		SourceEventID: env.ID, // 稳定 ID，唯一索引去重
+	}
+
+	created, err := createNotification(ctx, db, &notif)
+	if err != nil || !created {
+		return err
+	}
+
+	incrUnread(ctx, db, cache, notif.RecipientID)
+	hub.Push(notif.RecipientID, &notif)
+	return nil
 }

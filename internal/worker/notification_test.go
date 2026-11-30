@@ -42,7 +42,7 @@ func newNotificationTestDB(t *testing.T) *gorm.DB {
 
 	db, err := data.NewDB(base)
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&account.Notification{}, &account.User{}))
+	require.NoError(t, db.AutoMigrate(&account.Notification{}, &account.User{}, &video.Video{}))
 
 	t.Cleanup(func() {
 		data.CloseDB(db)
@@ -152,7 +152,6 @@ func recipientsOf(notifs []account.Notification) []uint {
 }
 
 // ---------- 用例 ----------
-
 // TestNotificationPublishCreatesAuthorAndMentions 验证一次完整处理会创建作者通知和全部提及。
 func TestNotificationPublishCreatesAuthorAndMentions(t *testing.T) {
 	db := newNotificationTestDB(t)
@@ -271,4 +270,209 @@ func TestNotificationPublishIdempotentOnRedelivery(t *testing.T) {
 	got := notificationsForEvent(t, db, ev.EventID)
 	require.Len(t, got, 3)
 	require.Equal(t, firstPushTotal, hub.total(), "重复投递不应重复推送")
+}
+
+// ---------- rating 事件 ----------
+
+func seedNotificationVideo(t *testing.T, db *gorm.DB, videoID, authorID uint) {
+	t.Helper()
+
+	require.NoError(t, db.Create(&video.Video{
+		ID:       videoID,
+		AuthorID: authorID,
+		Username: "author",
+		Title:    "video",
+	}).Error)
+}
+
+func runNotificationEvent(
+	t *testing.T,
+	db *gorm.DB,
+	hub NotificationHub,
+	envID string,
+	eventType messaging.EventType,
+	payload any,
+) *fakeMessage {
+	t.Helper()
+
+	env, err := messaging.NewEnvelope(
+		envID,
+		eventType,
+		messaging.CurrentEventVersion,
+		payload,
+	)
+	require.NoError(t, err)
+
+	body, err := env.Marshal()
+	require.NoError(t, err)
+
+	msg := &fakeMessage{body: body}
+	require.NoError(t, NotificationHandler(db, hub, nil)(context.Background(), msg))
+	require.True(t, msg.accepted)
+	return msg
+}
+
+func TestNotificationRatingChangedCreatesLikeNotification(t *testing.T) {
+	db := newNotificationTestDB(t)
+	const videoID = uint(900010)
+	seedNotificationVideo(t, db, videoID, notifTestAuthorID)
+
+	hub := &recordingHub{}
+	envID := "rating-changed:201:900010:3"
+	event := video.RatingChangedEvent{
+		AccountID: notifTestCommenterID,
+		VideoID:   videoID,
+		OldStatus: video.StatusNone,
+		NewStatus: video.StatusLike,
+		Version:   3,
+	}
+
+	runNotificationEvent(t, db, hub, envID, messaging.EventTypeRatingChanged, event)
+
+	got := notificationsForEvent(t, db, envID)
+	require.Len(t, got, 1)
+	require.Equal(t, notifTestAuthorID, got[0].RecipientID)
+	require.Equal(t, notifTestCommenterID, got[0].SenderID)
+	require.Equal(t, "like", got[0].Type)
+	require.Equal(t, videoID, got[0].TargetID)
+	require.Equal(t, 1, hub.count(notifTestAuthorID))
+}
+
+func TestNotificationRatingChangedSkipsNonLike(t *testing.T) {
+	db := newNotificationTestDB(t)
+	const videoID = uint(900011)
+	seedNotificationVideo(t, db, videoID, notifTestAuthorID)
+
+	tests := []struct {
+		name      string
+		oldStatus int8
+		newStatus int8
+	}{
+		{name: "like to dislike", oldStatus: video.StatusLike, newStatus: video.StatusDislike},
+		{name: "like to none", oldStatus: video.StatusLike, newStatus: video.StatusNone},
+		{name: "dislike to none", oldStatus: video.StatusDislike, newStatus: video.StatusNone},
+		{name: "none to dislike", oldStatus: video.StatusNone, newStatus: video.StatusDislike},
+	}
+
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hub := &recordingHub{}
+			envID := fmt.Sprintf("rating-changed:201:%d:%d", videoID, i+1)
+			event := video.RatingChangedEvent{
+				AccountID: notifTestCommenterID,
+				VideoID:   videoID,
+				OldStatus: tt.oldStatus,
+				NewStatus: tt.newStatus,
+				Version:   int64(i + 1),
+			}
+
+			runNotificationEvent(t, db, hub, envID, messaging.EventTypeRatingChanged, event)
+
+			require.Empty(t, notificationsForEvent(t, db, envID))
+			require.Zero(t, hub.total())
+		})
+	}
+}
+
+func TestNotificationRatingChangedIdempotent(t *testing.T) {
+	db := newNotificationTestDB(t)
+	const videoID = uint(900012)
+	seedNotificationVideo(t, db, videoID, notifTestAuthorID)
+
+	hub := &recordingHub{}
+	envID := "rating-changed:201:900012:5"
+	event := video.RatingChangedEvent{
+		AccountID: notifTestCommenterID,
+		VideoID:   videoID,
+		OldStatus: video.StatusDislike,
+		NewStatus: video.StatusLike,
+		Version:   5,
+	}
+
+	runNotificationEvent(t, db, hub, envID, messaging.EventTypeRatingChanged, event)
+	runNotificationEvent(t, db, hub, envID, messaging.EventTypeRatingChanged, event)
+
+	require.Len(t, notificationsForEvent(t, db, envID), 1)
+	require.Equal(t, 1, hub.total(), "重复投递不应重复推送")
+}
+
+func TestNotificationRatingChangedSkipsSelfLike(t *testing.T) {
+	db := newNotificationTestDB(t)
+	const videoID = uint(900013)
+	seedNotificationVideo(t, db, videoID, notifTestAuthorID)
+
+	hub := &recordingHub{}
+	envID := "rating-changed:301:900013:6"
+	event := video.RatingChangedEvent{
+		AccountID: notifTestAuthorID,
+		VideoID:   videoID,
+		OldStatus: video.StatusNone,
+		NewStatus: video.StatusLike,
+		Version:   6,
+	}
+
+	runNotificationEvent(t, db, hub, envID, messaging.EventTypeRatingChanged, event)
+
+	require.Empty(t, notificationsForEvent(t, db, envID))
+	require.Zero(t, hub.total())
+}
+
+func TestNotificationRatingChangedMissingVideoSkips(t *testing.T) {
+	db := newNotificationTestDB(t)
+
+	hub := &recordingHub{}
+	envID := "rating-changed:201:999999:7"
+	event := video.RatingChangedEvent{
+		AccountID: notifTestCommenterID,
+		VideoID:   999999,
+		OldStatus: video.StatusNone,
+		NewStatus: video.StatusLike,
+		Version:   7,
+	}
+
+	runNotificationEvent(t, db, hub, envID, messaging.EventTypeRatingChanged, event)
+
+	require.Empty(t, notificationsForEvent(t, db, envID))
+	require.Zero(t, hub.total(), "视频不存在时不应写入 recipient_id=0 的通知")
+}
+
+func TestNotificationLegacyRatingLikeStillWorks(t *testing.T) {
+	db := newNotificationTestDB(t)
+	const videoID = uint(900014)
+	seedNotificationVideo(t, db, videoID, notifTestAuthorID)
+
+	hub := &recordingHub{}
+	event := video.RatingEvent{
+		EventID:   "evt-legacy-like-1",
+		Action:    "like",
+		AccountID: notifTestCommenterID,
+		VideoID:   videoID,
+		Version:   1,
+	}
+
+	runNotificationEvent(t, db, hub, event.EventID, messaging.EventTypeRating, event)
+
+	got := notificationsForEvent(t, db, event.EventID)
+	require.Len(t, got, 1)
+	require.Equal(t, notifTestAuthorID, got[0].RecipientID)
+	require.Equal(t, "like", got[0].Type)
+	require.Equal(t, 1, hub.count(notifTestAuthorID))
+}
+
+func TestNotificationLegacyRatingLikeMissingVideoSkips(t *testing.T) {
+	db := newNotificationTestDB(t)
+
+	hub := &recordingHub{}
+	event := video.RatingEvent{
+		EventID:   "evt-legacy-like-missing",
+		Action:    "like",
+		AccountID: notifTestCommenterID,
+		VideoID:   999998,
+		Version:   1,
+	}
+
+	runNotificationEvent(t, db, hub, event.EventID, messaging.EventTypeRating, event)
+
+	require.Empty(t, notificationsForEvent(t, db, event.EventID))
+	require.Zero(t, hub.total())
 }
