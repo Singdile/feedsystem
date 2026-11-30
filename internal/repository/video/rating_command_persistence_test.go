@@ -11,12 +11,12 @@ import (
 )
 
 func TestNewRatingCommandPersistence(t *testing.T) {
-	store, err := NewRatingCommandPersistence(nil)
+	store, err := NewRatingCommandPersistence(nil, nil)
 	require.Error(t, err)
 	require.Nil(t, store)
 
 	db := newTestDB(t)
-	store, err = NewRatingCommandPersistence(db)
+	store, err = NewRatingCommandPersistence(db, nil)
 	require.NoError(t, err)
 	require.NotNil(t, store)
 }
@@ -427,7 +427,7 @@ func newRatingCommandPersistenceTest(
 ) (*gorm.DB, *ratingCommandPersistence) {
 	t.Helper()
 	db := newTestDB(t)
-	store, err := NewRatingCommandPersistence(db)
+	store, err := NewRatingCommandPersistence(db, nil)
 	require.NoError(t, err)
 	return db, store
 }

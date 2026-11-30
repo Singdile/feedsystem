@@ -3,9 +3,11 @@ package video
 import (
 	"context"
 	"errors"
+	"feedsystem/internal/data"
 	"feedsystem/internal/model/outbox"
 	"feedsystem/internal/model/video"
 	"fmt"
+	"log"
 	"time"
 
 	"gorm.io/gorm"
@@ -22,15 +24,16 @@ type RatingCommandPersistence interface {
 }
 
 type ratingCommandPersistence struct {
-	db *gorm.DB
+	db    *gorm.DB
+	cache *data.RedisClient
 }
 
-func NewRatingCommandPersistence(db *gorm.DB) (*ratingCommandPersistence, error) {
+func NewRatingCommandPersistence(db *gorm.DB, cache *data.RedisClient) (*ratingCommandPersistence, error) {
 	if db == nil {
 		return nil, errors.New("rating persistence db not ready")
 	}
 
-	return &ratingCommandPersistence{db: db}, nil
+	return &ratingCommandPersistence{db: db, cache: cache}, nil
 }
 
 // Persist 负责根据redis command 更改数据库rating数据
@@ -170,5 +173,19 @@ func (p *ratingCommandPersistence) Persist(ctx context.Context, command video.Ra
 		return video.RatingPersisted{}, err
 	}
 
+	// 事务提交，删除统计缓存
+	if p.cache != nil && result.Applied && result.PreviousStatus != result.Status {
+		delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+
+		key := p.cache.Key("video:stats:%d", command.VideoID)
+		if err := p.cache.Del(delCtx, key); err != nil {
+			log.Printf(
+				"invalidate video stats failed video=%d: %v",
+				command.VideoID,
+				err,
+			)
+		}
+	}
 	return result, nil
 }

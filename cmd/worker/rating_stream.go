@@ -47,7 +47,7 @@ func initRatingStreamWorker(
 		return fmt.Errorf("init rating keyspace: %w", err)
 	}
 
-	persistence, err := video.NewRatingCommandPersistence(db)
+	persistence, err := video.NewRatingCommandPersistence(db, rdb)
 	if err != nil {
 		return fmt.Errorf("init rating persistence: %w", err)
 	}
