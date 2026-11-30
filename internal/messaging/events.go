@@ -12,12 +12,13 @@ import (
 type EventType string
 
 const (
-	EventTypeTimeline     EventType = "timeline"
-	EventTypeRating       EventType = "rating"
-	EventTypeComment      EventType = "comment"
-	EventTypeSocial       EventType = "social"
-	EventTypePopularity   EventType = "popularity"
-	EventTypeNotification EventType = "notification"
+	EventTypeTimeline      EventType = "timeline"
+	EventTypeRating        EventType = "rating"
+	EventTypeComment       EventType = "comment"
+	EventTypeSocial        EventType = "social"
+	EventTypePopularity    EventType = "popularity"
+	EventTypeNotification  EventType = "notification"
+	EventTypeRatingChanged EventType = "rating.changed"
 )
 
 const CurrentEventVersion = 1

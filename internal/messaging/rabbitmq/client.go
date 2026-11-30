@@ -83,5 +83,8 @@ func (c *Client) NewSocialPublisher(ctx context.Context) (messaging.Publisher, e
 func (c *Client) NewPopularityPublisher(ctx context.Context) (messaging.Publisher, error) {
 	return c.newPublisher(ctx, PopularityExchange, PopularityPublishRK)
 }
+func (c *Client) NewRatingChangedPublisher(ctx context.Context) (messaging.Publisher, error) {
+	return c.newPublisher(ctx, RatingChangedExchange, RatingChangedKey)
+}
 
 var _ messaging.SourceFactory = (*Client)(nil)

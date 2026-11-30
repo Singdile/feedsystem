@@ -19,6 +19,9 @@ const (
 	RatingBindingKey = "rating.*"
 	RatingPublishRK  = "rating.update"
 
+	RatingChangedExchange = "rating.changed"
+	RatingChangedKey      = "rating.changed"
+
 	CommentExchange   = "comment.events"
 	CommentBindingKey = "comment.*"
 	CommentPublishRK  = "comment.publish" // 唯一 RK，publish/delete 都走它
@@ -54,6 +57,7 @@ func DeclareAll(ctx context.Context, c *Client) error {
 		{"social", c.DeclareSocialTopology},
 		{"notification", c.DeclareNotificationTopology},
 		{"popularity", c.DeclarePopularityTopology},
+		{"ratingchanged", c.DeclareRatingChangedTopology},
 	}
 
 	for _, step := range steps {
@@ -131,4 +135,12 @@ func (c *Client) DeclareNotificationTopology(ctx context.Context) error {
 // DeclarePopularityTopology 声明popularity MQ  (exchange, queue, bindKey)
 func (c *Client) DeclarePopularityTopology(ctx context.Context) error {
 	return c.declareTopology(ctx, PopularityExchange, messaging.PopularityQueue, PopularityBindingKey)
+}
+
+func (c *Client) DeclareRatingChangedTopology(ctx context.Context) error {
+	_, err := c.conn.Management().DeclareExchange(
+		ctx,
+		&rmq.TopicExchangeSpecification{Name: RatingChangedExchange},
+	)
+	return err
 }
