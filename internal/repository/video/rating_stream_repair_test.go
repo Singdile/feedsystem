@@ -18,7 +18,7 @@ func newRatingStreamRepairerTest(
 
 	store, mr, keys := newRatingCommandStoreTest(t)
 
-	repairer, err := NewRatingStreamRepairer(store.cache, store.keySpace, time.Minute)
+	repairer, err := NewRatingStreamRepairer(store.cache, store.keySpace, time.Minute, time.Hour)
 	require.NoError(t, err)
 	repairer.now = func() time.Time { return time.UnixMilli(testRatingNowMillis) }
 
@@ -63,28 +63,35 @@ func TestNewRatingStreamRepairer(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("rejects nil cache", func(t *testing.T) {
-		repairer, err := NewRatingStreamRepairer(nil, keySpace, time.Minute)
+		repairer, err := NewRatingStreamRepairer(nil, keySpace, time.Minute, time.Hour)
 		require.Error(t, err)
 		require.Nil(t, repairer)
 	})
 
 	t.Run("rejects zero value keyspace", func(t *testing.T) {
 		cache, _ := newTestRedis(t)
-		repairer, err := NewRatingStreamRepairer(cache, RatingKeySpace{}, time.Minute)
+		repairer, err := NewRatingStreamRepairer(cache, RatingKeySpace{}, time.Minute, time.Hour)
 		require.ErrorIs(t, err, ErrInvalidRatingCommandShards)
 		require.Nil(t, repairer)
 	})
 
 	t.Run("rejects zero persist sla", func(t *testing.T) {
 		cache, _ := newTestRedis(t)
-		repairer, err := NewRatingStreamRepairer(cache, keySpace, 0)
+		repairer, err := NewRatingStreamRepairer(cache, keySpace, 0, time.Hour)
+		require.Error(t, err)
+		require.Nil(t, repairer)
+	})
+
+	t.Run("rejects zero state ttl", func(t *testing.T) {
+		cache, _ := newTestRedis(t)
+		repairer, err := NewRatingStreamRepairer(cache, keySpace, time.Minute, 0)
 		require.Error(t, err)
 		require.Nil(t, repairer)
 	})
 
 	t.Run("accepts valid dependencies", func(t *testing.T) {
 		cache, _ := newTestRedis(t)
-		repairer, err := NewRatingStreamRepairer(cache, keySpace, time.Minute)
+		repairer, err := NewRatingStreamRepairer(cache, keySpace, time.Minute, time.Hour)
 		require.NoError(t, err)
 		require.NotNil(t, repairer)
 		require.Len(t, repairer.offsets, 1)
@@ -402,4 +409,51 @@ func TestRatingStreamRepairerRejectsPersistedAhead(t *testing.T) {
 	members, err := mr.ZMembers(keys.PersistPending)
 	require.NoError(t, err)
 	require.Len(t, members, 1, "状态损坏时不能清理 pending")
+}
+
+func TestRatingStreamRepairerStateTTL(t *testing.T) {
+	t.Run("清理已落库的残留 pending 后设置 TTL", func(t *testing.T) {
+		repairer, mr, keys, _ := newRatingStreamRepairerTest(t)
+		seedRepairState(t, mr, keys, 1, 6, 6, 6, "1795400000000", 6)
+
+		repaired, err := repairer.RepairBatch(t.Context(), 10)
+
+		require.NoError(t, err)
+		require.Zero(t, repaired)
+		require.Positive(t, mr.TTL(keys.State))
+	})
+
+	t.Run("补发命令时清除 TTL", func(t *testing.T) {
+		repairer, mr, keys, _ := newRatingStreamRepairerTest(t)
+		seedRepairState(t, mr, keys, 1, 6, 5, 5, "1795400000000", 6)
+
+		repaired, err := repairer.RepairBatch(t.Context(), 10)
+
+		require.NoError(t, err)
+		require.Equal(t, 1, repaired)
+		require.Zero(t, mr.TTL(keys.State))
+	})
+
+	t.Run("已入队且未超 SLA 时不设置 TTL", func(t *testing.T) {
+		repairer, mr, keys, _ := newRatingStreamRepairerTest(t)
+		seedRepairState(t, mr, keys, 1, 6, 6, 5, "1795400000000", 6)
+
+		repaired, err := repairer.RepairBatch(t.Context(), 10)
+
+		require.NoError(t, err)
+		require.Zero(t, repaired)
+		require.Zero(t, mr.TTL(keys.State))
+	})
+}
+
+func TestRatingStreamRepairerClearsTTLWhenAlreadyEnqueued(t *testing.T) {
+	repairer, mr, keys, _ := newRatingStreamRepairerTest(t)
+	seedRepairState(t, mr, keys, 1, 6, 6, 5, "1795400000000", 6)
+	mr.SetTTL(keys.State, time.Hour)
+
+	repaired, err := repairer.RepairBatch(t.Context(), 10)
+
+	require.NoError(t, err)
+	require.Zero(t, repaired)
+	require.Zero(t, mr.TTL(keys.State), "仍有 pending 时应清除 TTL")
 }

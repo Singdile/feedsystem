@@ -56,6 +56,7 @@ func initRatingStreamWorker(
 		rdb,
 		keySpace,
 		ratingCfg.ConsumerGroup,
+		config.Conf.RatingConfig.StateTTL,
 	)
 	if err != nil {
 		return fmt.Errorf("init rating finalizer: %w", err)
@@ -70,7 +71,7 @@ func initRatingStreamWorker(
 		return fmt.Errorf("init rating stream source: %w", err)
 	}
 
-	repairer, err := video.NewRatingStreamRepairer(rdb, keySpace, ratingCfg.PersistSLA)
+	repairer, err := video.NewRatingStreamRepairer(rdb, keySpace, ratingCfg.PersistSLA, ratingCfg.StateTTL)
 	if err != nil {
 		return fmt.Errorf("init rating repairer: %w", err)
 	}

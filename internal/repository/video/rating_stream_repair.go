@@ -45,6 +45,7 @@ local accountID = ARGV[2]
 local videoID   = ARGV[3]
 local nowMillis = tonumber(ARGV[4])
 local persistSLAMillis = tonumber(ARGV[5])
+local stateTTLMillis = tonumber(ARGV[6])
 
 -- 1. 这个 member 还有持久化责任吗？
 local pendingScore = redis.call('ZSCORE', KEYS[3], member)
@@ -95,8 +96,12 @@ end
 -- 已经落库：清理残留 pending
 if persistedVersion == version then
     redis.call('ZREM', KEYS[3], member)
+	redis.call('PEXPIRE',KEYS[1], stateTTLMillis )
     return {RESULT_OK, persistedVersion}
 end
+
+-- 只要还有落库责任，State 不能带 TTL
+redis.call('PERSIST', KEYS[1])
 
 -- 4. 核心判断：最新版本已经在 Stream 里了吗？
 local needRepair = version > enqueuedVersion
@@ -129,6 +134,9 @@ local streamID = redis.call('XADD', KEYS[2], '*',
     'version', version,
     'occurred_at', updatedAt)
 
+-- 还有落库责任，确保没有 TTL
+redis.call('PERSIST', KEYS[1])
+
 redis.call('HSET', KEYS[1],
     'enqueued_version', version,
     'enqueued_at', nowMillis,
@@ -147,9 +155,10 @@ type ratingStreamRepairer struct {
 	now        func() time.Time
 	offsets    []int64       // repair 游标，每次查看persist-pending 从什么位置开始
 	persistSLA time.Duration // persist 允许的最长时间，超过之后要补发命令
+	stateTTL   time.Duration
 }
 
-func NewRatingStreamRepairer(cache *data.RedisClient, keySpace RatingKeySpace, persistSLA time.Duration) (*ratingStreamRepairer, error) {
+func NewRatingStreamRepairer(cache *data.RedisClient, keySpace RatingKeySpace, persistSLA time.Duration, stateTTL time.Duration) (*ratingStreamRepairer, error) {
 	if cache == nil {
 		return nil, errors.New("redis not ready")
 	}
@@ -160,7 +169,11 @@ func NewRatingStreamRepairer(cache *data.RedisClient, keySpace RatingKeySpace, p
 	if keySpace.commandShards == 0 {
 		return nil, ErrInvalidRatingCommandShards
 	}
-	return &ratingStreamRepairer{cache: cache, keySpace: keySpace, now: time.Now, offsets: make([]int64, keySpace.commandShards), persistSLA: persistSLA}, nil
+
+	if stateTTL <= 0 {
+		return nil, errors.New("rating state ttl must be greater than zero")
+	}
+	return &ratingStreamRepairer{cache: cache, keySpace: keySpace, now: time.Now, offsets: make([]int64, keySpace.commandShards), persistSLA: persistSLA, stateTTL: stateTTL}, nil
 }
 
 func (r *ratingStreamRepairer) RepairBatch(ctx context.Context, limit int64) (int, error) {
@@ -212,7 +225,7 @@ func (r *ratingStreamRepairer) RepairBatch(ctx context.Context, limit int64) (in
 			}
 
 			scriptKeys := []string{keys.State, keys.CommandStream, keys.PersistPending}
-			args := []any{item.Member, accountID, videoID, nowMillis, r.persistSLA.Milliseconds()}
+			args := []any{item.Member, accountID, videoID, nowMillis, r.persistSLA.Milliseconds(), r.stateTTL.Milliseconds()}
 			result, err := r.cache.RunScript(ctx, repairRatingCommandScript, scriptKeys, args...)
 
 			if err != nil {

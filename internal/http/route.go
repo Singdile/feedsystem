@@ -59,7 +59,7 @@ func SetRouter(app *App) *gin.Engine {
 		log.Fatalf("init rating keyspace: %v", err)
 	}
 
-	ratingStore, err := videorepo.NewRatingCommandStore(app.Cache, keySpace)
+	ratingStore, err := videorepo.NewRatingCommandStore(app.Cache, keySpace, config.Conf.RatingConfig.StateTTL)
 	if err != nil {
 		log.Fatalf("init rating command store: %v", err)
 	}

@@ -3,6 +3,7 @@ package video
 import (
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -20,6 +21,7 @@ func TestNewRatingCommandFinalizer(t *testing.T) {
 			nil,
 			keySpace,
 			testRatingConsumerGroup,
+			time.Hour,
 		)
 		require.Error(t, err)
 		require.Nil(t, finalizer)
@@ -32,6 +34,7 @@ func TestNewRatingCommandFinalizer(t *testing.T) {
 			cache,
 			RatingKeySpace{},
 			testRatingConsumerGroup,
+			time.Hour,
 		)
 		require.ErrorIs(t, err, ErrInvalidRatingCommandShards)
 		require.Nil(t, finalizer)
@@ -44,6 +47,20 @@ func TestNewRatingCommandFinalizer(t *testing.T) {
 			cache,
 			keySpace,
 			"   ",
+			time.Hour,
+		)
+		require.Error(t, err)
+		require.Nil(t, finalizer)
+	})
+
+	t.Run("rejects zero state ttl", func(t *testing.T) {
+		cache, _ := newTestRedis(t)
+
+		finalizer, err := NewRatingCommandFinalizer(
+			cache,
+			keySpace,
+			testRatingConsumerGroup,
+			0,
 		)
 		require.Error(t, err)
 		require.Nil(t, finalizer)
@@ -56,6 +73,7 @@ func TestNewRatingCommandFinalizer(t *testing.T) {
 			cache,
 			keySpace,
 			"  "+testRatingConsumerGroup+"  ",
+			time.Hour,
 		)
 		require.NoError(t, err)
 		require.NotNil(t, finalizer)
@@ -414,6 +432,7 @@ func newRatingCommandFinalizerTest(
 		cache,
 		keySpace,
 		testRatingConsumerGroup,
+		time.Hour,
 	)
 	require.NoError(t, err)
 	keys, err := keySpace.KeysFor(testRatingAccountID, testRatingVideoID)
@@ -547,4 +566,62 @@ func TestRatingCommandFinalizerDeletesStreamEntry(t *testing.T) {
 		int64(0),
 		raw.XLen(t.Context(), keys.CommandStream).Val(),
 	)
+}
+
+func TestRatingCommandFinalizerStateTTL(t *testing.T) {
+	t.Run("落库追平后设置 TTL", func(t *testing.T) {
+		finalizer, mr, raw, keys := newRatingCommandFinalizerTest(t)
+		seedRatingFinalizeState(t, raw, keys, 5, 4)
+		require.NoError(t, raw.ZAdd(t.Context(), keys.PersistPending, redis.Z{
+			Score:  5,
+			Member: keys.PendingMember,
+		}).Err())
+		streamID := putRatingMessageInPEL(t, raw, keys)
+
+		_, err := finalizer.Finalize(
+			t.Context(),
+			testRatingAccountID,
+			testRatingVideoID,
+			5,
+			streamID,
+		)
+		require.NoError(t, err)
+		require.Positive(t, mr.TTL(keys.State))
+	})
+
+	t.Run("无 pending 且追平后设置 TTL", func(t *testing.T) {
+		finalizer, mr, raw, keys := newRatingCommandFinalizerTest(t)
+		seedRatingFinalizeState(t, raw, keys, 5, 4)
+		streamID := putRatingMessageInPEL(t, raw, keys)
+
+		_, err := finalizer.Finalize(
+			t.Context(),
+			testRatingAccountID,
+			testRatingVideoID,
+			5,
+			streamID,
+		)
+		require.NoError(t, err)
+		require.Positive(t, mr.TTL(keys.State))
+	})
+
+	t.Run("State 已前进时不设置 TTL", func(t *testing.T) {
+		finalizer, mr, raw, keys := newRatingCommandFinalizerTest(t)
+		seedRatingFinalizeState(t, raw, keys, 7, 4)
+		require.NoError(t, raw.ZAdd(t.Context(), keys.PersistPending, redis.Z{
+			Score:  7,
+			Member: keys.PendingMember,
+		}).Err())
+		streamID := putRatingMessageInPEL(t, raw, keys)
+
+		_, err := finalizer.Finalize(
+			t.Context(),
+			testRatingAccountID,
+			testRatingVideoID,
+			5,
+			streamID,
+		)
+		require.NoError(t, err)
+		require.Zero(t, mr.TTL(keys.State))
+	})
 }

@@ -74,6 +74,7 @@ type RatingConfig struct {
 	PersistSLA      time.Duration `mapstructure:"persist_sla"`
 	RepairInterval  time.Duration `mapstructure:"repair_interval"`
 	RepairBatchSize int           `mapstructure:"repair_batch_size"`
+	StateTTL        time.Duration `mapstructure:"state_ttl"`
 }
 
 func (c RatingConfig) Validate() error {
@@ -95,7 +96,9 @@ func (c RatingConfig) Validate() error {
 	if c.RepairBatchSize <= 0 {
 		return errors.New("rating repair_batch_size must be greater than zero")
 	}
-
+	if c.StateTTL <= 0 {
+		return errors.New("rating state_ttl must be greater than zero")
+	}
 	return nil
 }
 

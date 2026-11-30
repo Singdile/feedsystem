@@ -27,7 +27,7 @@ func newRatingStreamTestEnv(t *testing.T) *ratingStreamTestEnv {
 	keySpace, err := NewRatingKeySpace(1)
 	require.NoError(t, err)
 
-	store, err := NewRatingCommandStore(cache, keySpace)
+	store, err := NewRatingCommandStore(cache, keySpace, time.Hour)
 	require.NoError(t, err)
 	store.now = func() time.Time { return time.UnixMilli(testRatingNowMillis) }
 

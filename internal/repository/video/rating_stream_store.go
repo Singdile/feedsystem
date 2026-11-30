@@ -29,6 +29,7 @@ local accountID = ARGV[5]
 local videoID = ARGV[6]
 local nowMillis = ARGV[7]
 local pendingMember = ARGV[8]
+local stateTTLMillis = tonumber(ARGV[9])
 
 -- State 不存在时，要求调用方提供 MySQL Seed。
 if redis.call('EXISTS', KEYS[1]) == 0 then
@@ -47,6 +48,10 @@ if redis.call('EXISTS', KEYS[1]) == 0 then
     )
 end
 
+local persistedVersion = tonumber(
+    redis.call('HGET', KEYS[1], 'persisted_version')
+) or 0
+
 local currentStatus = tonumber(
     redis.call('HGET', KEYS[1], 'status')
 )
@@ -57,6 +62,14 @@ local currentVersion = tonumber(
 
 -- 状态没有变化，不增加版本，也不生成消息。
 if currentStatus == requestedStatus then
+	local pending = redis.call('ZSCORE',KEYS[3],pendingMember)
+
+	if persistedVersion >=  currentVersion and not pending then
+		redis.call('PEXPIRE', KEYS[1], stateTTLMillis )
+	else
+		redis.call('PERSIST', KEYS[1])
+	end
+
     return {
         RESULT_OK,
         currentStatus,
@@ -64,6 +77,8 @@ if currentStatus == requestedStatus then
         0
     }
 end
+
+redis.call('PERSIST', KEYS[1])
 
 local nextVersion = currentVersion + 1
 
@@ -124,19 +139,26 @@ return {
 type ratingCommandStore struct {
 	cache    *data.RedisClient
 	keySpace RatingKeySpace
+	stateTTL time.Duration
 	now      func() time.Time
 }
 
-func NewRatingCommandStore(cache *data.RedisClient, keySpace RatingKeySpace) (*ratingCommandStore, error) {
+func NewRatingCommandStore(cache *data.RedisClient, keySpace RatingKeySpace, stateTTL time.Duration) (*ratingCommandStore, error) {
 	if cache == nil {
 		return nil, errors.New("cache not ready")
 	}
 	if keySpace.commandShards == 0 {
 		return nil, ErrInvalidRatingCommandShards
 	}
+
+	if stateTTL <= 0 {
+		return nil, errors.New("rating state ttl must be greater than zero")
+	}
+
 	return &ratingCommandStore{
 		cache:    cache,
 		keySpace: keySpace,
+		stateTTL: stateTTL,
 		now:      time.Now,
 	}, nil
 }
@@ -202,6 +224,7 @@ func (s *ratingCommandStore) Apply(ctx context.Context, accountID, videoID uint,
 		videoID,
 		now,
 		keys.PendingMember,
+		s.stateTTL.Milliseconds(),
 	}
 
 	// 执行 lua

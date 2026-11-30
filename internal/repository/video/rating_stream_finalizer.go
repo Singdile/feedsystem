@@ -6,6 +6,7 @@ import (
 	"feedsystem/internal/data"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -25,9 +26,10 @@ type ratingCommandFinalizer struct {
 	cache         *data.RedisClient
 	keySpace      RatingKeySpace // 命令位于的分片
 	consumerGroup string         // redis 消费组 XACK <stream-key> <consumer-group> <stream-id>
+	stateTTL      time.Duration
 }
 
-func NewRatingCommandFinalizer(cache *data.RedisClient, keyspace RatingKeySpace, group string) (*ratingCommandFinalizer, error) {
+func NewRatingCommandFinalizer(cache *data.RedisClient, keyspace RatingKeySpace, group string, stateTTL time.Duration) (*ratingCommandFinalizer, error) {
 	if cache == nil {
 		return nil, errors.New("rating finalizer cache not ready")
 	}
@@ -43,10 +45,15 @@ func NewRatingCommandFinalizer(cache *data.RedisClient, keyspace RatingKeySpace,
 		)
 	}
 
+	if stateTTL <= 0 {
+		return nil, errors.New("rating state ttl must be greater than zero")
+	}
+
 	return &ratingCommandFinalizer{
 		cache:         cache,
 		keySpace:      keyspace,
 		consumerGroup: group,
+		stateTTL:      stateTTL,
 	}, nil
 }
 
@@ -89,6 +96,7 @@ func (f *ratingCommandFinalizer) Finalize(ctx context.Context, accountID, videoI
 		keys.PendingMember,
 		f.consumerGroup,
 		streamID,
+		f.stateTTL.Milliseconds(),
 	}
 	results, err := f.cache.RunScript(ctx, finalizeRatingScript, scriptKeys, args...)
 	if err != nil {
@@ -108,6 +116,7 @@ local persistedVersion = tonumber(ARGV[1])
 local pendingMember = ARGV[2]
 local consumerGroup = ARGV[3]
 local streamID = ARGV[4]
+local stateTTLMillis = tonumber(ARGV[5])
 
 -- Redis State 是当前事实入口。
 -- State 丢失时不能直接 ACK，否则会丢失修复依据。
@@ -187,6 +196,18 @@ local acked = redis.call(
 -- 已成功落库，删除 Stream Entry，避免 Stream 无限增长。
 -- XDEL 对不存在的 ID 是 no-op，重复 Finalize 安全。
 redis.call('XDEL', KEYS[3], streamID)
+
+if effectivePersistedVersion >= stateVersion then
+	local remaining = redis.call('ZSCORE', KEYS[2], pendingMember)
+
+	if not remaining then
+		redis.call("PEXPIRE", KEYS[1], stateTTLMillis)
+	else
+		redis.call('PERSIST', KEYS[1])
+	end
+else
+	redis.call('PERSIST', KEYS[1])
+end
 
 return {
     RESULT_OK,

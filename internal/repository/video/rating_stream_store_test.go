@@ -20,7 +20,7 @@ func TestNewRatingCommandStore(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("rejects nil cache", func(t *testing.T) {
-		store, err := NewRatingCommandStore(nil, keySpace)
+		store, err := NewRatingCommandStore(nil, keySpace, time.Hour)
 		require.Error(t, err)
 		require.Nil(t, store)
 	})
@@ -28,7 +28,7 @@ func TestNewRatingCommandStore(t *testing.T) {
 	t.Run("rejects zero value keyspace", func(t *testing.T) {
 		cache, _ := newTestRedis(t)
 
-		store, err := NewRatingCommandStore(cache, RatingKeySpace{})
+		store, err := NewRatingCommandStore(cache, RatingKeySpace{}, time.Hour)
 		require.ErrorIs(t, err, ErrInvalidRatingCommandShards)
 		require.Nil(t, store)
 	})
@@ -36,7 +36,7 @@ func TestNewRatingCommandStore(t *testing.T) {
 	t.Run("accepts valid dependencies", func(t *testing.T) {
 		cache, _ := newTestRedis(t)
 
-		store, err := NewRatingCommandStore(cache, keySpace)
+		store, err := NewRatingCommandStore(cache, keySpace, time.Hour)
 		require.NoError(t, err)
 		require.NotNil(t, store)
 	})
@@ -326,7 +326,7 @@ func newRatingCommandStoreTest(t *testing.T) (*ratingCommandStore, *miniredis.Mi
 	cache, mr := newTestRedis(t)
 	keySpace, err := NewRatingKeySpace(1)
 	require.NoError(t, err)
-	store, err := NewRatingCommandStore(cache, keySpace)
+	store, err := NewRatingCommandStore(cache, keySpace, time.Hour)
 	require.NoError(t, err)
 	store.now = func() time.Time { return time.UnixMilli(testRatingNowMillis) }
 	keys, err := keySpace.KeysFor(testRatingAccountID, testRatingVideoID)
@@ -353,4 +353,63 @@ func streamValues(values []string) map[string]string {
 		result[values[i]] = values[i+1]
 	}
 	return result
+}
+
+func TestRatingCommandStoreApplyStateTTL(t *testing.T) {
+	ctx := t.Context()
+	seed := &modelvideo.RatingSeed{Status: modelvideo.StatusNone, Version: 5}
+
+	t.Run("seed 初始化且状态不变时设置 TTL", func(t *testing.T) {
+		store, mr, keys := newRatingCommandStoreTest(t)
+
+		_, err := store.Apply(ctx, testRatingAccountID, testRatingVideoID, modelvideo.StatusNone, seed)
+		require.NoError(t, err)
+		require.Positive(t, mr.TTL(keys.State))
+	})
+
+	t.Run("seed 初始化且状态变化时不设置 TTL", func(t *testing.T) {
+		store, mr, keys := newRatingCommandStoreTest(t)
+
+		_, err := store.Apply(ctx, testRatingAccountID, testRatingVideoID, modelvideo.StatusLike, seed)
+		require.NoError(t, err)
+		require.Zero(t, mr.TTL(keys.State))
+	})
+
+	t.Run("状态变化会清除已有 TTL", func(t *testing.T) {
+		store, mr, keys := newRatingCommandStoreTest(t)
+
+		_, err := store.Apply(ctx, testRatingAccountID, testRatingVideoID, modelvideo.StatusNone, seed)
+		require.NoError(t, err)
+		require.Positive(t, mr.TTL(keys.State))
+
+		_, err = store.Apply(ctx, testRatingAccountID, testRatingVideoID, modelvideo.StatusLike, nil)
+		require.NoError(t, err)
+		require.Zero(t, mr.TTL(keys.State))
+	})
+
+	t.Run("状态不变但仍有 pending 时不设置 TTL", func(t *testing.T) {
+		store, mr, keys := newRatingCommandStoreTest(t)
+
+		_, err := store.Apply(ctx, testRatingAccountID, testRatingVideoID, modelvideo.StatusLike, seed)
+		require.NoError(t, err)
+
+		_, err = store.Apply(ctx, testRatingAccountID, testRatingVideoID, modelvideo.StatusLike, nil)
+		require.NoError(t, err)
+		require.Zero(t, mr.TTL(keys.State))
+	})
+
+	t.Run("状态不变且已追平后设置 TTL", func(t *testing.T) {
+		store, mr, keys := newRatingCommandStoreTest(t)
+
+		_, err := store.Apply(ctx, testRatingAccountID, testRatingVideoID, modelvideo.StatusLike, seed)
+		require.NoError(t, err)
+
+		mr.HSet(keys.State, "persisted_version", "6")
+		_, err = mr.ZRem(keys.PersistPending, keys.PendingMember)
+		require.NoError(t, err)
+
+		_, err = store.Apply(ctx, testRatingAccountID, testRatingVideoID, modelvideo.StatusLike, nil)
+		require.NoError(t, err)
+		require.Positive(t, mr.TTL(keys.State))
+	})
 }

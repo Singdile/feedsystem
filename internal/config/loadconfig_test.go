@@ -17,6 +17,7 @@ func validRatingConfig() RatingConfig {
 		PersistSLA:      30 * time.Second,
 		RepairInterval:  5 * time.Second,
 		RepairBatchSize: 100,
+		StateTTL:        30 * 24 * time.Hour,
 	}
 }
 
@@ -26,6 +27,13 @@ func TestRatingConfigValidate(t *testing.T) {
 		mutate  func(*RatingConfig)
 		wantErr string
 	}{
+		{
+			name: "zero state ttl",
+			mutate: func(cfg *RatingConfig) {
+				cfg.StateTTL = 0
+			},
+			wantErr: "state_ttl",
+		},
 		{
 			name: "zero command shards",
 			mutate: func(cfg *RatingConfig) {
@@ -98,6 +106,7 @@ rating:
   persist_sla: 30s
   repair_interval: 5s
   repair_batch_size: 100
+  state_ttl: 720h
 `
 
 	v := viper.New()
@@ -114,4 +123,5 @@ rating:
 	require.Equal(t, 30*time.Second, cfg.RatingConfig.PersistSLA)
 	require.Equal(t, 5*time.Second, cfg.RatingConfig.RepairInterval)
 	require.Equal(t, 100, cfg.RatingConfig.RepairBatchSize)
+	require.Equal(t, 30*24*time.Hour, cfg.RatingConfig.StateTTL)
 }
