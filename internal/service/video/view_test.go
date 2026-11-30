@@ -78,7 +78,7 @@ func TestVideoViewBuilderBuildOneFields(t *testing.T) {
 		42: {"旅行", "摄影"},
 		99: {"其他视频的标签"},
 	}}
-	builder := NewVideoViewBuilder(signer, tags)
+	builder := NewVideoViewBuilder(signer, tags, nil)
 	input := viewTestVideo(42)
 	original := input
 
@@ -125,7 +125,7 @@ func TestVideoViewBuilderBuildOneFailures(t *testing.T) {
 				input.CoverKey = ""
 			}
 
-			view, err := NewVideoViewBuilder(signer, tags).BuildOne(t.Context(), input)
+			view, err := NewVideoViewBuilder(signer, tags, nil).BuildOne(t.Context(), input)
 
 			require.Error(t, err)
 			require.Equal(t, videomodel.VideoView{}, view)
@@ -150,7 +150,7 @@ func TestVideoViewBuilderBuildOneOptionalTags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tags := &viewTestTags{tags: tc.tags, err: tc.err}
-			view, err := NewVideoViewBuilder(&viewTestSigner{}, tags).BuildOne(t.Context(), viewTestVideo(42))
+			view, err := NewVideoViewBuilder(&viewTestSigner{}, tags, nil).BuildOne(t.Context(), viewTestVideo(42))
 
 			require.NoError(t, err)
 			require.Equal(t, uint(42), view.ID)
@@ -192,7 +192,7 @@ func TestVideoViewBuilderBuildSomeResults(t *testing.T) {
 				10: {"十"}, 20: {"二十"}, 30: {"三十"}, 40: {"四十"},
 			}}
 
-			result := NewVideoViewBuilder(signer, tags).BuildSome(t.Context(), videos)
+			result := NewVideoViewBuilder(signer, tags, nil).BuildSome(t.Context(), videos)
 
 			require.NotNil(t, result.Items)
 			require.NotNil(t, result.Failures)
@@ -231,7 +231,7 @@ func TestVideoViewBuilderBuildSomeEmpty(t *testing.T) {
 			signer := &viewTestSigner{}
 			tags := &viewTestTags{}
 
-			result := NewVideoViewBuilder(signer, tags).BuildSome(t.Context(), tc.videos)
+			result := NewVideoViewBuilder(signer, tags, nil).BuildSome(t.Context(), tc.videos)
 
 			require.NotNil(t, result.Items)
 			require.Empty(t, result.Items)
@@ -251,7 +251,7 @@ func TestVideoViewBuilderBuildSomeTagFailureKeepsVideos(t *testing.T) {
 	tags := &viewTestTags{err: errors.New("tag database unavailable")}
 	input := []videomodel.Video{viewTestVideo(30), viewTestVideo(10), viewTestVideo(20)}
 
-	result := NewVideoViewBuilder(signer, tags).BuildSome(t.Context(), input)
+	result := NewVideoViewBuilder(signer, tags, nil).BuildSome(t.Context(), input)
 
 	require.Len(t, result.Items, 2)
 	require.Equal(t, uint(30), result.Items[0].ID)

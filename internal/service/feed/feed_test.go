@@ -879,7 +879,7 @@ func TestListByTag_RealBuilderTagFallback(t *testing.T) {
 			if tagFailure {
 				tags.err = errors.New("tag database unavailable")
 			}
-			builder := videosvc.NewVideoViewBuilder(testURLSigner{}, tags)
+			builder := videosvc.NewVideoViewBuilder(testURLSigner{}, tags, nil)
 			svc := NewFeedService(repo, &MockVideoReader{Videos: videos}, provider, &MockRatingProvider{}, nil, builder)
 
 			res, err := svc.ListByTag(t.Context(), 0, "旅行", "", 2)

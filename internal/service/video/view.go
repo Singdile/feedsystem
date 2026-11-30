@@ -12,6 +12,7 @@ import (
 type VideoViewBuilder struct {
 	singer       URLSigner
 	tagsProvider TagsProvider
+	stats        VideoStatsProvider
 }
 
 type ViewBuilFailure struct {
@@ -34,10 +35,11 @@ type TagsProvider interface {
 	GetTags(ctx context.Context, videos []videomodel.Video) (map[uint][]string, error)
 }
 
-func NewVideoViewBuilder(signer URLSigner, tagsProvider TagsProvider) *VideoViewBuilder {
+func NewVideoViewBuilder(signer URLSigner, tagsProvider TagsProvider, stats VideoStatsProvider) *VideoViewBuilder {
 	return &VideoViewBuilder{
 		singer:       signer,
 		tagsProvider: tagsProvider,
+		stats:        stats,
 	}
 }
 
@@ -68,6 +70,25 @@ func (b *VideoViewBuilder) BuildSome(ctx context.Context, videos []videomodel.Vi
 		views[i].HashTags = tagMap[views[i].ID]
 	}
 
+	ids := make([]uint, 0, len(views))
+	for _, v := range views {
+		ids = append(ids, v.ID)
+	}
+
+	if b.stats != nil {
+		statsMap, err := b.stats.GetStats(ctx, ids)
+		if err != nil {
+			log.Printf("get video stats failed: %v", err)
+		} else {
+			for i := range views {
+				if stats, ok := statsMap[views[i].ID]; ok {
+					views[i].LikedCount = stats.LikedCount
+					views[i].DislikedCount = stats.DislikedCount
+				}
+			}
+		}
+	}
+
 	return ViewBuildResult{Items: views, Failures: failures}
 }
 
@@ -83,6 +104,16 @@ func (b *VideoViewBuilder) BuildOne(ctx context.Context, video videomodel.Video)
 	}
 
 	view.HashTags = tagMap[view.ID]
+
+	if b.stats != nil {
+		statsMap, err := b.stats.GetStats(ctx, []uint{video.ID})
+		if err != nil {
+			log.Printf("get video stats failed: %v", err)
+		} else if stats, ok := statsMap[video.ID]; ok {
+			view.LikedCount = stats.LikedCount
+			view.DislikedCount = stats.DislikedCount
+		}
+	}
 	return view, nil
 }
 
