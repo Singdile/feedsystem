@@ -19,8 +19,11 @@ type RatingOutboxStore interface {
 	// 尝试标记失败
 	MarkFailed(ctx context.Context, id uint, retryAfter time.Duration, cause error) error
 
-	// 清除一些长时间未处理完成的任务
+	// 清理一些长时间未处理完成的任务
 	Reclaim(ctx context.Context, olderThan time.Duration, maxAttempts int) (int64, error)
+
+	// 清理已经完成且超过保留期的记录
+	DeleteDoneBefore(ctx context.Context, before time.Time) (int64, error)
 }
 
 type RatingOutboxConfig struct {
@@ -29,6 +32,9 @@ type RatingOutboxConfig struct {
 	PollInterval   time.Duration // 批处理间隔
 	ReclaimAfter   time.Duration // 认领超时阈值：publishing 超过该时长视为持有者已死亡
 	MaxAttempts    int           // 最大重试发布次数
+
+	Retention     time.Duration // done 记录保留时长
+	PurgeInterval time.Duration // 清理 done 记录的间隔
 }
 
 type RatingOutboxPoller struct {
@@ -53,16 +59,36 @@ func NewRatingOutboxPoller(store RatingOutboxStore, pub messaging.Publisher, cfg
 	if cfg.MaxAttempts <= 0 {
 		cfg.MaxAttempts = 10
 	}
+	if cfg.Retention <= 0 {
+		cfg.Retention = 7 * 24 * time.Hour
+	}
+	if cfg.PurgeInterval <= 0 {
+		cfg.PurgeInterval = time.Hour
+	}
 
 	return &RatingOutboxPoller{store: store, pub: pub, cfg: cfg}
 }
 
 func (p *RatingOutboxPoller) Run(ctx context.Context) {
-	var lastwarn time.Time
+	var (
+		lastwarn  time.Time
+		lastpurge time.Time
+	)
 
 	for {
 		if ctx.Err() != nil {
 			return
+		}
+
+		if time.Since(lastpurge) >= p.cfg.PurgeInterval {
+			cutoff := time.Now().Add(-p.cfg.Retention)
+			n, err := p.store.DeleteDoneBefore(ctx, cutoff)
+			if err != nil {
+				log.Printf("rating outbox: purge done failed: %v", err)
+			} else if n > 0 {
+				log.Printf("rating outbox: purged %d done records", n)
+			}
+			lastpurge = time.Now()
 		}
 
 		if p.pub == nil {

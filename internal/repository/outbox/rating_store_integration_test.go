@@ -190,3 +190,67 @@ func TestRatingOutboxReclaim(t *testing.T) {
 	require.Equal(t, outboxmodel.StatusFailed, exhaustedRow.Status)
 	require.Nil(t, exhaustedRow.ClaimedAt)
 }
+
+func TestRatingOutboxDeleteDoneBefore(t *testing.T) {
+	db := newOutboxTestDB(t)
+	store := NewRatingOutboxRepo(db)
+
+	oldTime := time.Now().Add(-8 * 24 * time.Hour)
+	recentTime := time.Now().Add(-time.Hour)
+
+	oldDone := outboxmodel.RatingOutbox{
+		EventID:    "rating-changed:20:30:1",
+		AccountID:  20,
+		VideoID:    30,
+		Version:    1,
+		Status:     outboxmodel.StatusDone,
+		OccurredAt: oldTime,
+		CreatedAt:  oldTime,
+	}
+	recentDone := outboxmodel.RatingOutbox{
+		EventID:    "rating-changed:21:31:1",
+		AccountID:  21,
+		VideoID:    31,
+		Version:    1,
+		Status:     outboxmodel.StatusDone,
+		OccurredAt: recentTime,
+		CreatedAt:  recentTime,
+	}
+	oldPending := outboxmodel.RatingOutbox{
+		EventID:    "rating-changed:22:32:1",
+		AccountID:  22,
+		VideoID:    32,
+		Version:    1,
+		Status:     outboxmodel.StatusPending,
+		OccurredAt: oldTime,
+		CreatedAt:  oldTime,
+	}
+	oldFailed := outboxmodel.RatingOutbox{
+		EventID:    "rating-changed:23:33:1",
+		AccountID:  23,
+		VideoID:    33,
+		Version:    1,
+		Status:     outboxmodel.StatusFailed,
+		OccurredAt: oldTime,
+		CreatedAt:  oldTime,
+	}
+
+	for _, row := range []*outboxmodel.RatingOutbox{&oldDone, &recentDone, &oldPending, &oldFailed} {
+		require.NoError(t, db.Create(row).Error)
+		require.NoError(t, db.Model(row).Update("created_at", row.CreatedAt).Error)
+	}
+
+	n, err := store.DeleteDoneBefore(t.Context(), time.Now().Add(-7*24*time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
+
+	var count int64
+	require.NoError(t, db.Model(&outboxmodel.RatingOutbox{}).Count(&count).Error)
+	require.Equal(t, int64(3), count)
+
+	var deleted int64
+	require.NoError(t, db.Model(&outboxmodel.RatingOutbox{}).
+		Where("event_id = ?", oldDone.EventID).
+		Count(&deleted).Error)
+	require.Zero(t, deleted)
+}

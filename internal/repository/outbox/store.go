@@ -96,6 +96,14 @@ func (s *Repo[T]) MarkFailed(
 		Updates(updates).Error
 }
 
+func (s *Repo[T]) DeleteDoneBefore(ctx context.Context, before time.Time) (int64, error) {
+	res := s.db.WithContext(ctx).
+		Where("status = ? AND created_at < ?", outboxmodel.StatusDone, before).
+		Delete(new(T))
+
+	return res.RowsAffected, res.Error
+}
+
 func (s *Repo[T]) Reclaim(
 	ctx context.Context,
 	olderThan time.Duration,
