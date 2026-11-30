@@ -65,6 +65,24 @@ func main() {
 	var wg sync.WaitGroup
 
 	wg.Go(func() { outboxPoller.Run(ctx) })
+
+	// ratingoutbox poller
+	ratingOutboxStore := outboxrepo.NewRatingOutboxRepo(DB)
+	ratingPublisher, err := mq.NewRatingChangedPublisher(ctx)
+	if err != nil {
+		log.Printf("init rating.changed publisher failed: %v", err)
+	}
+
+	ratingPoller := worker.NewRatingOutboxPoller(ratingOutboxStore, ratingPublisher, worker.RatingOutboxConfig{
+		BatchSize:      100,
+		PublishTimeout: 5 * time.Second,
+		PollInterval:   time.Second,
+		ReclaimAfter:   5 * time.Minute,
+		MaxAttempts:    10,
+	})
+
+	wg.Go(func() { ratingPoller.Run(ctx) })
+
 	// 多线处理队列
 	run := func(cfg messaging.ConsumerConfig, h messaging.Handler) {
 		log.Printf("consumer %s start: concurrency=%d prefetch=%d timeout=%s", cfg.Queue, cfg.Concurrency, cfg.Prefetch, cfg.Timeout)
