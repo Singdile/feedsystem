@@ -138,9 +138,11 @@ func (c *Client) DeclarePopularityTopology(ctx context.Context) error {
 }
 
 func (c *Client) DeclareRatingChangedTopology(ctx context.Context) error {
-	_, err := c.conn.Management().DeclareExchange(
-		ctx,
-		&rmq.TopicExchangeSpecification{Name: RatingChangedExchange},
+	if err := c.declareTopology(ctx, RatingChangedExchange, messaging.NotificationQueue, RatingChangedKey); err != nil {
+		return err
+	}
+
+	return c.declareTopology(
+		ctx, RatingChangedExchange, messaging.PopularityQueue, RatingChangedKey,
 	)
-	return err
 }
