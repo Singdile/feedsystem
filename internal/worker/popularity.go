@@ -12,7 +12,7 @@ import (
 const popularityRequeueBackoff = 500 * time.Millisecond
 
 type cacheSetter interface {
-	UpdatePopularity(ctx context.Context, videoID uint, change float64) error
+	UpdatePopularity(ctx context.Context, videoID uint, change float64, occurredAt time.Time) error
 	SetNX(ctx context.Context, key string, val any, ttl time.Duration) (bool, error)
 	Del(ctx context.Context, key string) error
 }
@@ -27,13 +27,15 @@ func PopularityHandler(cache cacheSetter) messaging.Handler {
 		}
 
 		var (
-			videoID uint
-			delta   int64
+			videoID    uint
+			delta      int64
+			occurredAt = env.OccurredAt
 		)
 
 		switch env.Type {
 		case messaging.EventTypeRatingChanged:
 			var event video.RatingChangedEvent
+
 			if err := json.Unmarshal(env.Payload, &event); err != nil {
 				_ = msg.Accept(ctx)
 				return nil
@@ -41,6 +43,10 @@ func PopularityHandler(cache cacheSetter) messaging.Handler {
 
 			videoID = event.VideoID
 			delta = likeWeight(event.NewStatus) - likeWeight(event.OldStatus)
+			if !event.OccurredAt.IsZero() {
+				occurredAt = event.OccurredAt
+			}
+
 		case messaging.EventTypePopularity:
 			var event video.PopularityEvent
 			if err := json.Unmarshal(env.Payload, &event); err != nil {
@@ -75,9 +81,9 @@ func PopularityHandler(cache cacheSetter) messaging.Handler {
 		}
 
 		// 首次失败后最多再重试 3 次；仍失败则释放幂等标记并丢弃（热度是近似值）
-		if err := cache.UpdatePopularity(ctx, videoID, float64(delta)); err != nil {
+		if err := cache.UpdatePopularity(ctx, videoID, float64(delta), occurredAt); err != nil {
 			err = retryWithBackOffCtx(ctx, 3, 100*time.Millisecond, func() error {
-				return cache.UpdatePopularity(ctx, videoID, float64(delta))
+				return cache.UpdatePopularity(ctx, videoID, float64(delta), occurredAt)
 			})
 			if err != nil {
 				cleanUpCtx, cancel := messaging.SettleContext(ctx)

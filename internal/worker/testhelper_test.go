@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"testing"
+	"time"
 
 	"feedsystem/internal/messaging"
 
@@ -35,6 +36,30 @@ func envelopeMessage(t *testing.T, typ messaging.EventType, payload any) *fakeMe
 	t.Helper()
 
 	env, err := messaging.NewEnvelope("evt-test", typ, messaging.CurrentEventVersion, payload)
+	require.NoError(t, err)
+
+	body, err := env.Marshal()
+	require.NoError(t, err)
+
+	return &fakeMessage{body: body}
+}
+
+// envelopeMessageAt 使用指定的 occurred_at 构造信封。
+func envelopeMessageAt(
+	t *testing.T,
+	typ messaging.EventType,
+	payload any,
+	occurredAt time.Time,
+) *fakeMessage {
+	t.Helper()
+
+	env, err := messaging.NewEnvelopeAt(
+		"evt-test",
+		typ,
+		messaging.CurrentEventVersion,
+		occurredAt,
+		payload,
+	)
 	require.NoError(t, err)
 
 	body, err := env.Marshal()

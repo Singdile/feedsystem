@@ -18,9 +18,19 @@ func NewPopularityRepo(cache *data.RedisClient) *PopularityRepo {
 }
 
 // UpdatePopularity 分钟桶增添元素或者修改元素
-func (r *PopularityRepo) UpdatePopularity(ctx context.Context, videoID uint, change float64) error {
+func (r *PopularityRepo) UpdatePopularity(ctx context.Context, videoID uint, change float64, occurredAt time.Time) error {
 	now := time.Now().UTC().Truncate(time.Minute)
-	key := r.rdb.Key("hot:video:1m:%s", now.Format("200601021504"))
+
+	if occurredAt.IsZero() {
+		occurredAt = now
+	}
+
+	if occurredAt.After(now) {
+		occurredAt = now
+	}
+
+	bucket := occurredAt.UTC().Truncate(time.Minute)
+	key := r.rdb.Key("hot:video:1m:%s", bucket.Format("200601021504"))
 	err := r.rdb.ZIncrBy(ctx, key, strconv.FormatUint(uint64(videoID), 10), change)
 	_ = r.rdb.Expire(ctx, key, time.Duration(2)*time.Hour)
 	return err

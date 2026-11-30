@@ -17,8 +17,8 @@ type MockCacheSetter struct {
 	mock.Mock
 }
 
-func (m *MockCacheSetter) UpdatePopularity(ctx context.Context, videoID uint, change float64) error {
-	args := m.Called(ctx, videoID, change)
+func (m *MockCacheSetter) UpdatePopularity(ctx context.Context, videoID uint, change float64, occurredAt time.Time) error {
+	args := m.Called(ctx, videoID, change, occurredAt)
 	return args.Error(0)
 }
 
@@ -57,7 +57,7 @@ func TestPopularityHandler(t *testing.T) {
 	t.Run("合法事件", func(t *testing.T) {
 		cache := new(MockCacheSetter)
 		expectSetNX(cache, true, nil).Once()
-		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(3)).Return(nil).Once()
+		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(3), mock.Anything).Return(nil).Once()
 
 		msg := envelopeMessage(t, messaging.EventTypePopularity, event)
 		require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
@@ -134,9 +134,9 @@ func TestPopularityHandler(t *testing.T) {
 	t.Run("首次失败后重试成功", func(t *testing.T) {
 		cache := new(MockCacheSetter)
 		expectSetNX(cache, true, nil).Once()
-		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(3)).
+		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(3), mock.Anything).
 			Return(errors.New("boom")).Once()
-		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(3)).
+		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(3), mock.Anything).
 			Return(nil).Once()
 
 		msg := envelopeMessage(t, messaging.EventTypePopularity, event)
@@ -152,7 +152,7 @@ func TestPopularityHandler(t *testing.T) {
 	t.Run("重试耗尽后丢弃并释放标记", func(t *testing.T) {
 		cache := new(MockCacheSetter)
 		expectSetNX(cache, true, nil).Once()
-		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(3)).
+		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(3), mock.Anything).
 			Return(errors.New("boom")).Times(4) // 首次 + 3 次重试
 		cache.On("Del", mock.Anything, testPopularityKey).Return(nil).Once()
 
@@ -168,7 +168,7 @@ func TestPopularityHandler(t *testing.T) {
 	t.Run("重试耗尽且释放标记失败仍然确认", func(t *testing.T) {
 		cache := new(MockCacheSetter)
 		expectSetNX(cache, true, nil).Once()
-		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(3)).
+		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(3), mock.Anything).
 			Return(errors.New("boom")).Times(4)
 		cache.On("Del", mock.Anything, testPopularityKey).
 			Return(errors.New("redis down")).Once()
@@ -202,7 +202,7 @@ func TestPopularityHandlerRatingChanged(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cache := new(MockCacheSetter)
 			expectSetNX(cache, true, nil).Once()
-			cache.On("UpdatePopularity", mock.Anything, videoID, tt.wantDelta).Return(nil).Once()
+			cache.On("UpdatePopularity", mock.Anything, videoID, tt.wantDelta, mock.Anything).Return(nil).Once()
 
 			event := video.RatingChangedEvent{
 				AccountID: 9,
@@ -270,4 +270,95 @@ func TestRequeuePopularityCanceledContextSkipsBackoff(t *testing.T) {
 
 	require.True(t, msg.requeued)
 	require.Less(t, time.Since(start), 300*time.Millisecond, "ctx 已取消时不应再等待退避")
+}
+
+func matchTime(want time.Time) any {
+	return mock.MatchedBy(func(got time.Time) bool {
+		return got.Equal(want)
+	})
+}
+
+func TestPopularityHandlerOccurredAt(t *testing.T) {
+	payloadAt := time.Date(2026, 11, 30, 12, 3, 0, 0, time.UTC)
+	envelopeAt := time.Date(2026, 11, 30, 12, 4, 0, 0, time.UTC)
+
+	t.Run("rating.changed 使用 payload 时间", func(t *testing.T) {
+		cache := new(MockCacheSetter)
+		expectSetNX(cache, true, nil).Once()
+		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(1), matchTime(payloadAt)).
+			Return(nil).Once()
+
+		event := video.RatingChangedEvent{
+			AccountID:  9,
+			VideoID:    7,
+			OldStatus:  video.StatusNone,
+			NewStatus:  video.StatusLike,
+			Version:    3,
+			OccurredAt: payloadAt,
+		}
+		msg := envelopeMessageAt(t, messaging.EventTypeRatingChanged, event, envelopeAt)
+
+		require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
+		require.True(t, msg.accepted)
+		cache.AssertExpectations(t)
+	})
+
+	t.Run("rating.changed payload 缺失时使用 envelope 时间", func(t *testing.T) {
+		cache := new(MockCacheSetter)
+		expectSetNX(cache, true, nil).Once()
+		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(1), matchTime(envelopeAt)).
+			Return(nil).Once()
+
+		event := video.RatingChangedEvent{
+			AccountID: 9,
+			VideoID:   7,
+			OldStatus: video.StatusNone,
+			NewStatus: video.StatusLike,
+			Version:   3,
+		}
+		msg := envelopeMessageAt(t, messaging.EventTypeRatingChanged, event, envelopeAt)
+
+		require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
+		require.True(t, msg.accepted)
+		cache.AssertExpectations(t)
+	})
+
+	t.Run("popularity 使用 envelope 时间", func(t *testing.T) {
+		cache := new(MockCacheSetter)
+		expectSetNX(cache, true, nil).Once()
+		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(1), matchTime(envelopeAt)).
+			Return(nil).Once()
+
+		event := video.PopularityEvent{
+			EventID: "evt-popularity",
+			VideoID: 7,
+			Change:  1,
+		}
+		msg := envelopeMessageAt(t, messaging.EventTypePopularity, event, envelopeAt)
+
+		require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
+		require.True(t, msg.accepted)
+		cache.AssertExpectations(t)
+	})
+
+	t.Run("两者都缺失时传递零值", func(t *testing.T) {
+		cache := new(MockCacheSetter)
+		expectSetNX(cache, true, nil).Once()
+		cache.On("UpdatePopularity", mock.Anything, uint(7), float64(1),
+			mock.MatchedBy(func(got time.Time) bool { return got.IsZero() }),
+		).Return(nil).Once()
+
+		event := video.RatingChangedEvent{
+			AccountID: 9,
+			VideoID:   7,
+			OldStatus: video.StatusNone,
+			NewStatus: video.StatusLike,
+			Version:   3,
+		}
+		msg := envelopeMessageAt(t, messaging.EventTypeRatingChanged, event, time.Time{})
+
+		require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
+		require.True(t, msg.accepted)
+		cache.AssertExpectations(t)
+	})
 }
