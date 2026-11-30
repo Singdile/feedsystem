@@ -24,19 +24,6 @@ const (
 	StatusNoneStr    = "none"
 )
 
-func StatusToString(status int8) string {
-	switch status {
-	case StatusLike:
-		return StatusLikeStr
-	case StatusDislike:
-		return StatusDislikeStr
-	case StatusNone:
-		return StatusNoneStr
-	default:
-		return StatusNoneStr
-	}
-}
-
 // StringToStatus 解析 action 字符串为状态值
 func StringToStatus(action string) (int8, error) {
 	switch action {
@@ -49,14 +36,4 @@ func StringToStatus(action string) (int8, error) {
 	default:
 		return 0, errors.New("invalid action")
 	}
-}
-
-// RatingEvent 发送到mq中的rating事件
-type RatingEvent struct {
-	EventID    string    `json:"event_id"`
-	Version    int64     `json:"version"`
-	Action     string    `json:"action"`
-	AccountID  uint      `json:"account_id"`
-	VideoID    uint      `json:"video_id"`
-	OccurredAt time.Time `json:"occurred_at"`
 }

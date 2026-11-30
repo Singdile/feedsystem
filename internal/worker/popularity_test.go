@@ -82,7 +82,7 @@ func TestPopularityHandler(t *testing.T) {
 	t.Run("未知事件类型直接确认", func(t *testing.T) {
 		cache := new(MockCacheSetter)
 
-		msg := envelopeMessage(t, messaging.EventTypeRating, event)
+		msg := envelopeMessage(t, messaging.EventTypeTimeline, event)
 		require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
 
 		require.True(t, msg.accepted)

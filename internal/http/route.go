@@ -35,11 +35,10 @@ func SetRouter(app *App) *gin.Engine {
 	videoRepo := videorepo.NewVideoRepo(app.MC, app.DB)
 	socialRepo := socialrepo.NewSocialRepo(app.DB)
 	socialMQ := socialrepo.NewSocialMQ(app.SocialMQPub)
-	ratingRepo := videorepo.NewRatingRepo(app.DB, app.Cache)
+	ratingRepo := videorepo.NewRatingRepo(app.DB)
 	commentRepo := videorepo.NewCommentRepo(app.DB, app.Cache)
 	feedRepo := feedrepo.NewFeedRepo(app.Cache, app.DB)
 	videoCacheClean := videorepo.NewVideoCacheCleaner(app.Cache)
-	mqRepo := videorepo.NewRatingMQ(app.RatingMQPub)
 	commentMQ := videorepo.NewCommentMQ(app.CommentMQPub)
 	popularityMQ := videorepo.NewPopularityMQ(app.PopularityPub)
 
@@ -52,23 +51,21 @@ func SetRouter(app *App) *gin.Engine {
 	followMaintainer := feedsvc.NewFollowingMaintainer(feedRepo)
 	videoSvc := videosvc.NewVideoService(videoRepo, app.Cache, videoCacheClean)
 	videoQuerySvc := videosvc.NewVideoQueryService(videoReader, viewBuilder, videoRepo)
-	userSvc := usersvc.NewUserService(userRepo, app.Cache, socialRepo, videoRepo, ratingRepo)
-	ratingSvc := videosvc.NewRatingService(ratingRepo, videoRepo, mqRepo, popularityMQ, ratingRepo)
-	if config.Conf.RatingConfig.WriteMode == config.RatingWriteModeStream {
-		keySpace, err := videorepo.NewRatingKeySpace(config.Conf.RatingConfig.CommandShards)
-		if err != nil {
-			log.Fatalf("init rating keyspace: %v", err)
-		}
+	userSvc := usersvc.NewUserService(userRepo, app.Cache, socialRepo, videoRepo)
 
-		ratingStore, err := videorepo.NewRatingCommandStore(app.Cache, keySpace)
-		if err != nil {
-			log.Fatalf("init rating command store: %v", err)
-		}
-
-		ratingSvc = ratingSvc.WithRatingStore(ratingStore, ratingRepo)
-
-		log.Printf("rating command store enabled: shards=%d", config.Conf.RatingConfig.CommandShards)
+	keySpace, err := videorepo.NewRatingKeySpace(config.Conf.RatingConfig.CommandShards)
+	if err != nil {
+		log.Fatalf("init rating keyspace: %v", err)
 	}
+
+	ratingStore, err := videorepo.NewRatingCommandStore(app.Cache, keySpace)
+	if err != nil {
+		log.Fatalf("init rating command store: %v", err)
+	}
+
+	ratingSvc := videosvc.NewRatingService(ratingRepo, ratingStore, ratingRepo)
+
+	log.Printf("rating command store enabled: shards=%d", config.Conf.RatingConfig.CommandShards)
 
 	commentSvc := videosvc.NewCommentService(commentRepo, commentMQ, videoRepo, popularityMQ)
 	socialSvc := socialsvc.NewSocialService(socialRepo, userRepo, socialMQ, followMaintainer)

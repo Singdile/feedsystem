@@ -11,7 +11,6 @@ import (
 func TestQueueNames(t *testing.T) {
 	queues := []string{
 		TimelineQueue,
-		RatingQueue,
 		CommentQueue,
 		NotificationQueue,
 		PopularityQueue,

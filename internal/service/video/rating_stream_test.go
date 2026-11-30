@@ -75,22 +75,22 @@ func newFakeRatingStoreMocks(t *testing.T) (*fakeRatingStore, *fakeRatingSeedLoa
 	return store, seeds
 }
 
-// newRatingStreamWriteTest 保留 legacy 依赖，便于断言 stream 路径不会触碰它们。
 func newRatingStreamWriteTest(t *testing.T) (
 	*RatingService,
 	*ratingTestRepo,
-	*ratingTestCache,
-	*ratingTestMQ,
-	*ratingTestPopularity,
 	*fakeRatingStore,
 	*fakeRatingSeedLoader,
 ) {
 	t.Helper()
 
-	svc, repo, cache, mq, pop := newRatingWriteTest(t)
-	store, seeds := newFakeRatingStoreMocks(t)
+	repo := &ratingTestRepo{}
+	repo.Test(t)
+	t.Cleanup(func() { repo.AssertExpectations(t) })
 
-	return svc.WithRatingStore(store, seeds), repo, cache, mq, pop, store, seeds
+	store, seeds := newFakeRatingStoreMocks(t)
+	svc := NewRatingService(repo, store, seeds)
+
+	return svc, repo, store, seeds
 }
 
 func newRatingStreamReadTest(t *testing.T) (
@@ -106,7 +106,7 @@ func newRatingStreamReadTest(t *testing.T) (
 	t.Cleanup(func() { repo.AssertExpectations(t) })
 
 	store, seeds := newFakeRatingStoreMocks(t)
-	svc := NewRatingService(repo, nil, nil, nil, nil).WithRatingStore(store, seeds)
+	svc := NewRatingService(repo, store, seeds)
 
 	return svc, repo, store, seeds
 }
@@ -135,7 +135,7 @@ func TestRatingServiceSetUserRatingStream(t *testing.T) {
 	seedErr := errors.New("seed unavailable")
 
 	t.Run("Apply 成功时返回 accepted 状态且不调用 legacy 依赖", func(t *testing.T) {
-		svc, repo, cache, mq, pop, store, _ := newRatingStreamWriteTest(t)
+		svc, repo, store, _ := newRatingStreamWriteTest(t)
 		store.On(
 			"Apply", t.Context(), accountID, videoID, videomodel.StatusLike, matchNilSeed(),
 		).Return(videomodel.RatingAccepted{
@@ -148,15 +148,11 @@ func TestRatingServiceSetUserRatingStream(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Equal(t, videomodel.StatusLike, stat)
-		repo.AssertNotCalled(t, "SetRating", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-		cache.AssertNotCalled(t, "NextRatingVersion", mock.Anything, mock.Anything, mock.Anything)
-		cache.AssertNotCalled(t, "UpdateRatingCache", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-		mq.AssertNotCalled(t, "PublishRating", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-		pop.AssertNotCalled(t, "UpdatePopularity", mock.Anything, mock.Anything, mock.Anything)
+		require.Empty(t, repo.Calls, "写路径不应访问 DB")
 	})
 
 	t.Run("State 缺失时读取 DB seed 后重试", func(t *testing.T) {
-		svc, _, _, _, _, store, seeds := newRatingStreamWriteTest(t)
+		svc, _, store, seeds := newRatingStreamWriteTest(t)
 		seed := videomodel.RatingSeed{Status: videomodel.StatusNone, Version: 5}
 
 		store.On(
@@ -179,7 +175,7 @@ func TestRatingServiceSetUserRatingStream(t *testing.T) {
 	})
 
 	t.Run("seed 读取失败时返回错误且不重试", func(t *testing.T) {
-		svc, _, _, _, _, store, seeds := newRatingStreamWriteTest(t)
+		svc, _, store, seeds := newRatingStreamWriteTest(t)
 		store.On(
 			"Apply", t.Context(), accountID, videoID, videomodel.StatusLike, matchNilSeed(),
 		).Return(videomodel.RatingAccepted{}, videomodel.ErrRatingStateMissing).Once()
@@ -193,7 +189,7 @@ func TestRatingServiceSetUserRatingStream(t *testing.T) {
 	})
 
 	t.Run("第二次 Apply 失败时返回错误", func(t *testing.T) {
-		svc, _, _, _, _, store, seeds := newRatingStreamWriteTest(t)
+		svc, _, store, seeds := newRatingStreamWriteTest(t)
 		seed := videomodel.RatingSeed{Status: videomodel.StatusNone, Version: 5}
 
 		store.On(
@@ -211,7 +207,7 @@ func TestRatingServiceSetUserRatingStream(t *testing.T) {
 	})
 
 	t.Run("Apply 返回 Redis 错误时不直写 DB", func(t *testing.T) {
-		svc, repo, _, _, _, store, _ := newRatingStreamWriteTest(t)
+		svc, repo, store, _ := newRatingStreamWriteTest(t)
 		store.On(
 			"Apply", t.Context(), accountID, videoID, videomodel.StatusLike, matchNilSeed(),
 		).Return(videomodel.RatingAccepted{}, redisErr).Once()
@@ -220,7 +216,7 @@ func TestRatingServiceSetUserRatingStream(t *testing.T) {
 
 		require.ErrorIs(t, err, redisErr)
 		require.Zero(t, stat)
-		repo.AssertNotCalled(t, "SetRating", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+		require.Empty(t, repo.Calls, "Redis 失败时不应直写 DB")
 	})
 }
 

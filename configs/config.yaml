@@ -37,7 +37,6 @@ jwt:
   secret: feedvideo
 
 rating:
-    write_mode: stream
     command_shards: 1
     consumer_group: rating-db-workers
     claim_idle: 60s

@@ -5,5 +5,4 @@ const (
 	CommentQueue      = "comment.events"
 	PopularityQueue   = "popularity.events"
 	NotificationQueue = "notification.events"
-	RatingQueue       = "rating.events"
 )

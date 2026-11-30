@@ -79,6 +79,8 @@ func main() {
 		PollInterval:   time.Second,
 		ReclaimAfter:   5 * time.Minute,
 		MaxAttempts:    10,
+		Retention:      7 * 24 * time.Hour,
+		PurgeInterval:  time.Hour,
 	})
 
 	wg.Go(func() { ratingPoller.Run(ctx) })
@@ -93,33 +95,10 @@ func main() {
 	}
 
 	// 启动rating 消费
-	switch config.Conf.RatingConfig.WriteMode {
-	case config.RatingWriteModeStream:
-		log.Printf("rating write mode: stream")
-		if err := initRatingStreamWorker(ctx, &wg, DB, rdb); err != nil {
-			log.Fatalf("init rating stream worker: %v", err)
-		}
-
-	case config.RatingWriteModeLegacy:
-		log.Printf("rating write mode: legacy")
-		ratingSeter := video.NewRatingRepo(DB, rdb)
-		wg.Go(
-			func() {
-				run(
-					messaging.ConsumerConfig{
-						Queue:       messaging.RatingQueue,
-						Concurrency: 4,
-						Prefetch:    16,
-						Timeout:     3 * time.Second,
-					},
-					worker.RatingHandler(ratingSeter),
-				)
-			},
-		)
-
-	default:
-		log.Fatalf("invalid rating write mode: %q", config.Conf.RatingConfig.WriteMode)
+	if err := initRatingStreamWorker(ctx, &wg, DB, rdb); err != nil {
+		log.Fatalf("init rating stream worker: %v", err)
 	}
+
 	// 启动comment 消费
 	commentWriter := video.NewCommentRepo(DB, rdb)
 	wg.Go(

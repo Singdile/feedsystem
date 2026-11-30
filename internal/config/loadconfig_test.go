@@ -11,7 +11,6 @@ import (
 
 func validRatingConfig() RatingConfig {
 	return RatingConfig{
-		WriteMode:       RatingWriteModeLegacy,
 		CommandShards:   1,
 		ConsumerGroup:   "rating-db-workers",
 		ClaimIdle:       60 * time.Second,
@@ -27,22 +26,6 @@ func TestRatingConfigValidate(t *testing.T) {
 		mutate  func(*RatingConfig)
 		wantErr string
 	}{
-		{
-			name: "legacy mode",
-		},
-		{
-			name: "stream mode",
-			mutate: func(cfg *RatingConfig) {
-				cfg.WriteMode = RatingWriteModeStream
-			},
-		},
-		{
-			name: "invalid write mode",
-			mutate: func(cfg *RatingConfig) {
-				cfg.WriteMode = "dual"
-			},
-			wantErr: "invalid rating write mode",
-		},
 		{
 			name: "zero command shards",
 			mutate: func(cfg *RatingConfig) {
@@ -109,7 +92,6 @@ func TestRatingConfigValidate(t *testing.T) {
 func TestRatingConfigUnmarshal(t *testing.T) {
 	const input = `
 rating:
-  write_mode: legacy
   command_shards: 1
   consumer_group: rating-db-workers
   claim_idle: 60s
@@ -126,7 +108,6 @@ rating:
 	require.NoError(t, v.Unmarshal(&cfg))
 	require.NoError(t, cfg.RatingConfig.Validate())
 
-	require.Equal(t, RatingWriteModeLegacy, cfg.RatingConfig.WriteMode)
 	require.Equal(t, 1, cfg.RatingConfig.CommandShards)
 	require.Equal(t, "rating-db-workers", cfg.RatingConfig.ConsumerGroup)
 	require.Equal(t, 60*time.Second, cfg.RatingConfig.ClaimIdle)

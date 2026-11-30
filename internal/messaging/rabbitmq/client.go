@@ -68,10 +68,6 @@ func (c *Client) NewTimelinePublisher(ctx context.Context) (messaging.Publisher,
 	return c.newPublisher(ctx, TimelineExchange, TimelinePublishRK)
 }
 
-func (c *Client) NewRatingPublisher(ctx context.Context) (messaging.Publisher, error) {
-	return c.newPublisher(ctx, RatingExchange, RatingPublishRK)
-}
-
 func (c *Client) NewCommentPublisher(ctx context.Context) (messaging.Publisher, error) {
 	return c.newPublisher(ctx, CommentExchange, CommentPublishRK)
 }

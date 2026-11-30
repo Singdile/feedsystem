@@ -11,11 +11,6 @@ import (
 	"github.com/spf13/viper"
 )
 
-const (
-	RatingWriteModeLegacy = "legacy"
-	RatingWriteModeStream = "stream"
-)
-
 // Config 总配置
 type Config struct {
 	AppConfig      AppConfig      `mapstructure:"app"`
@@ -73,7 +68,6 @@ type MinIOConfig struct {
 }
 
 type RatingConfig struct {
-	WriteMode       string        `mapstructure:"write_mode"`
 	CommandShards   int           `mapstructure:"command_shards"`
 	ConsumerGroup   string        `mapstructure:"consumer_group"`
 	ClaimIdle       time.Duration `mapstructure:"claim_idle"`
@@ -83,12 +77,6 @@ type RatingConfig struct {
 }
 
 func (c RatingConfig) Validate() error {
-	switch c.WriteMode {
-	case RatingWriteModeLegacy, RatingWriteModeStream:
-	default:
-		return fmt.Errorf("invalid rating write mode %q", c.WriteMode)
-	}
-
 	if c.CommandShards <= 0 {
 		return errors.New("rating command_shards must be greater than zero")
 	}

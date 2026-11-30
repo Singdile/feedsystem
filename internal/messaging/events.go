@@ -13,7 +13,6 @@ type EventType string
 
 const (
 	EventTypeTimeline      EventType = "timeline"
-	EventTypeRating        EventType = "rating"
 	EventTypeComment       EventType = "comment"
 	EventTypeSocial        EventType = "social"
 	EventTypePopularity    EventType = "popularity"

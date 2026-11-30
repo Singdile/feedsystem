@@ -17,7 +17,7 @@ func TestTopologyConstants(t *testing.T) {
 	t.Run("exchange 非空且唯一", func(t *testing.T) {
 		exchanges := []string{
 			TimelineExchange,
-			RatingExchange,
+			RatingChangedExchange,
 			CommentExchange,
 			SocialExchange,
 			PopularityExchange,
@@ -28,7 +28,7 @@ func TestTopologyConstants(t *testing.T) {
 	t.Run("binding key 非空且唯一", func(t *testing.T) {
 		keys := []string{
 			TimelineBindingKey,
-			RatingBindingKey,
+			RatingChangedKey,
 			CommentBindingKey,
 			SocialBindingKey,
 			PopularityBindingKey,
@@ -39,7 +39,7 @@ func TestTopologyConstants(t *testing.T) {
 	t.Run("publish routing key 非空且唯一", func(t *testing.T) {
 		keys := []string{
 			TimelinePublishRK,
-			RatingPublishRK,
+			RatingChangedKey,
 			CommentPublishRK,
 			SocialPublishRK,
 			PopularityPublishRK,

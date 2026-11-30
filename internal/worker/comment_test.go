@@ -108,7 +108,7 @@ func TestCommentHandle(t *testing.T) {
 		},
 		{
 			Name:         "事件类型不匹配",
-			msg:          envelopeMessage(t, messaging.EventTypeRating, publishEvent),
+			msg:          envelopeMessage(t, messaging.EventTypeTimeline, publishEvent),
 			wantErr:      true,
 			wantAccepted: true,
 		},

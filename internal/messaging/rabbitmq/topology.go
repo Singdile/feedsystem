@@ -15,10 +15,6 @@ const (
 	TimelineBindingKey = "video.timeline.*"       //队列绑到交换机时用的 binding key
 	TimelinePublishRK  = "video.timeline.publish" //生产者发布信息携带的 routing key
 
-	RatingExchange   = "rating.events"
-	RatingBindingKey = "rating.*"
-	RatingPublishRK  = "rating.update"
-
 	RatingChangedExchange = "rating.changed"
 	RatingChangedKey      = "rating.changed"
 
@@ -52,7 +48,6 @@ func DeclareAll(ctx context.Context, c *Client) error {
 		fn   func(context.Context) error
 	}{
 		{"timeline", c.DeclareTimelineTopology},
-		{"rating", c.DeclareRatingTopology},
 		{"comment", c.DeclareCommentTopology},
 		{"social", c.DeclareSocialTopology},
 		{"notification", c.DeclareNotificationTopology},
@@ -102,11 +97,6 @@ func (c *Client) DeclareTimelineTopology(ctx context.Context) error {
 	return c.declareTopology(ctx, TimelineExchange, messaging.TimelineQueue, TimelineBindingKey)
 }
 
-// DeclareRatingTopology 声明Rating MQ
-func (c *Client) DeclareRatingTopology(ctx context.Context) error {
-	return c.declareTopology(ctx, RatingExchange, messaging.RatingQueue, RatingBindingKey)
-}
-
 // DeclareCommentTopology 声明comment MQ  (exchange, queue, bindKey)
 func (c *Client) DeclareCommentTopology(ctx context.Context) error {
 	return c.declareTopology(ctx, CommentExchange, messaging.CommentQueue, CommentBindingKey)
@@ -120,9 +110,6 @@ func (c *Client) DeclareSocialTopology(ctx context.Context) error {
 func (c *Client) DeclareNotificationTopology(ctx context.Context) error {
 	// 同一个 notification.events 队列，绑定三个来源 exchange，并且绑定key与之前声明的队列的key相同
 	// 这样，可以同时接收相同的信息了
-	if err := c.declareTopology(ctx, RatingExchange, messaging.NotificationQueue, RatingBindingKey); err != nil {
-		return err
-	}
 	if err := c.declareTopology(ctx, CommentExchange, messaging.NotificationQueue, CommentBindingKey); err != nil {
 		return err
 	}

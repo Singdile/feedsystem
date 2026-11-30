@@ -65,7 +65,6 @@ func main() {
 	}
 
 	var (
-		ratingPublisher     messaging.Publisher
 		commentPublisher    messaging.Publisher
 		socialPublisher     messaging.Publisher
 		popularityPublisher messaging.Publisher
@@ -85,7 +84,6 @@ func main() {
 		pubCtx, cancelPub := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancelPub()
 
-		ratingPublisher = initPublisher("rating", pubCtx, mq.NewRatingPublisher)
 		commentPublisher = initPublisher("comment", pubCtx, mq.NewCommentPublisher)
 		socialPublisher = initPublisher("social", pubCtx, mq.NewSocialPublisher)
 		popularityPublisher = initPublisher("popularity", pubCtx, mq.NewPopularityPublisher)
@@ -127,7 +125,6 @@ func main() {
 		DB:            DB,
 		Cache:         rdb,
 		MC:            mc,
-		RatingMQPub:   ratingPublisher,
 		CommentMQPub:  commentPublisher,
 		SocialMQPub:   socialPublisher,
 		PopularityPub: popularityPublisher,

@@ -54,23 +54,17 @@ type VideoRepo interface {
 	Counts(ctx context.Context, id uint) (int64, error)
 }
 
-// 预热评价数据
-type RatingWarmer interface {
-	WarmupRatingCache(ctx context.Context, accountID uint) error
-}
-
 // UserService 账号业务服务
 type UserService struct {
 	repo          UserRepo
 	cache         CacheRepo
 	social        SocialRepo
 	videoProvider VideoRepo
-	warmer        RatingWarmer
 }
 
 // NewUserService 构造账号服务
-func NewUserService(repo UserRepo, cache CacheRepo, social SocialRepo, videoProvider VideoRepo, warmer RatingWarmer) *UserService {
-	return &UserService{repo: repo, cache: cache, social: social, videoProvider: videoProvider, warmer: warmer}
+func NewUserService(repo UserRepo, cache CacheRepo, social SocialRepo, videoProvider VideoRepo) *UserService {
+	return &UserService{repo: repo, cache: cache, social: social, videoProvider: videoProvider}
 }
 
 // Register 注册：校验用户名、哈希密码后写入
@@ -161,12 +155,6 @@ func (s *UserService) Login(ctx context.Context, username, rawPassword string) (
 		}
 	}()
 
-	// 登录预热评价信息
-	if s.warmer != nil {
-		if err := s.warmer.WarmupRatingCache(ctx, user.ID); err != nil {
-			log.Printf("warmup rating cache failed,userid: %v,err: %v", user.ID, err)
-		}
-	}
 	// 返回token
 	return accessToken, refreshToken, nil
 }

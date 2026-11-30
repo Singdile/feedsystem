@@ -40,7 +40,7 @@ func NotificationHandler(db *gorm.DB, hub NotificationHub, cache *data.RedisClie
 			}
 
 			return msg.Accept(ctx)
-		case messaging.EventTypeRating, messaging.EventTypeComment, messaging.EventTypeSocial:
+		case messaging.EventTypeComment, messaging.EventTypeSocial:
 		default:
 			log.Printf("notification: drop unexpected event type: %q", env.Type)
 			_ = msg.Accept(ctx)
@@ -63,8 +63,6 @@ func NotificationHandler(db *gorm.DB, hub NotificationHub, cache *data.RedisClie
 
 		process := func() error {
 			switch header.Action {
-			case "like":
-				return processLike(ctx, db, cache, hub, payload) // todo: 处理like
 			case "publish":
 				return processPublish(ctx, db, cache, hub, payload)
 			case "follow":
@@ -109,62 +107,6 @@ func incrUnread(ctx context.Context, db *gorm.DB, cache *data.RedisClient, recip
 	}
 	cache.Incr(ctx, key)
 	cache.Expire(ctx, key, notifUnreadTTL)
-}
-
-func processLike(ctx context.Context, db *gorm.DB, cache *data.RedisClient, hub NotificationHub, data []byte) error {
-	// 参数解析
-	var likeEvent video.RatingEvent
-	if err := json.Unmarshal(data, &likeEvent); err != nil { // 解析不了，说明data有问题，直接确认处理即可
-		log.Printf("notificaton like error,err: %v", err)
-		return nil
-	}
-
-	// 查询视频作者id
-	var target video.Video
-	err := db.WithContext(ctx).
-		Select("author_id").
-		Where("id = ?", likeEvent.VideoID).
-		Take(&target).Error
-
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil // 视频已删除，不再产生通知
-	}
-	if err != nil {
-		log.Printf("notificaton error,cannot find author_id,error :%v", err)
-		return err
-	}
-
-	authorID := target.AuthorID
-
-	if likeEvent.AccountID == authorID { // 不能自己给自己点赞
-		return nil
-	}
-
-	// 转换为notification事件
-	notifiacitonEvent := account.Notification{
-		RecipientID:   authorID,
-		SenderID:      likeEvent.AccountID,
-		Type:          "like",
-		TargetID:      likeEvent.VideoID,
-		IsRead:        false,
-		Content:       "点赞了你的视频",
-		SourceEventID: likeEvent.EventID,
-	}
-
-	// 存入DB中的notifications表
-	created, err := createNotification(ctx, db, &notifiacitonEvent)
-	if err != nil {
-		return err
-	}
-
-	if !created { //幂等跳过，不用计数/推送
-		return nil
-	}
-
-	// 推送信息给在线用户
-	incrUnread(ctx, db, cache, notifiacitonEvent.RecipientID)
-	hub.Push(notifiacitonEvent.RecipientID, &notifiacitonEvent)
-	return nil
 }
 
 func processPublish(ctx context.Context, db *gorm.DB, cache *data.RedisClient, hub NotificationHub, data []byte) error {

@@ -23,7 +23,7 @@ func validPayload() testEvent {
 func newValidEnvelope(t *testing.T) *Envelope {
 	t.Helper()
 
-	env, err := NewEnvelope("evt-1", EventTypeRating, CurrentEventVersion, validPayload())
+	env, err := NewEnvelope("evt-1", EventTypeTimeline, CurrentEventVersion, validPayload())
 	require.NoError(t, err)
 
 	return env
@@ -32,12 +32,12 @@ func newValidEnvelope(t *testing.T) *Envelope {
 func TestNewEnvelope_Success(t *testing.T) {
 	before := time.Now().UTC()
 
-	env, err := NewEnvelope("evt-1", EventTypeRating, CurrentEventVersion, validPayload())
+	env, err := NewEnvelope("evt-1", EventTypeTimeline, CurrentEventVersion, validPayload())
 	require.NoError(t, err)
 	require.NotNil(t, env)
 
 	require.Equal(t, "evt-1", env.ID)
-	require.Equal(t, EventTypeRating, env.Type)
+	require.Equal(t, EventTypeTimeline, env.Type)
 	require.Equal(t, CurrentEventVersion, env.Version)
 	require.WithinDuration(t, before, env.OccurredAt, time.Second)
 
@@ -67,7 +67,7 @@ func TestNewEnvelope_InvalidFields(t *testing.T) {
 		{
 			name:      "空 ID",
 			id:        "",
-			eventType: EventTypeRating,
+			eventType: EventTypeTimeline,
 			version:   1,
 			payload:   validPayload(),
 			wantErr:   ErrEmptyID,
@@ -75,7 +75,7 @@ func TestNewEnvelope_InvalidFields(t *testing.T) {
 		{
 			name:      "全空格 ID",
 			id:        "   ",
-			eventType: EventTypeRating,
+			eventType: EventTypeTimeline,
 			version:   1,
 			payload:   validPayload(),
 			wantErr:   ErrEmptyID,
@@ -99,7 +99,7 @@ func TestNewEnvelope_InvalidFields(t *testing.T) {
 		{
 			name:      "version 为 0",
 			id:        "evt-1",
-			eventType: EventTypeRating,
+			eventType: EventTypeTimeline,
 			version:   0,
 			payload:   validPayload(),
 			wantErr:   ErrInvalidVersion,
@@ -107,7 +107,7 @@ func TestNewEnvelope_InvalidFields(t *testing.T) {
 		{
 			name:      "version 为负数",
 			id:        "evt-1",
-			eventType: EventTypeRating,
+			eventType: EventTypeTimeline,
 			version:   -1,
 			payload:   validPayload(),
 			wantErr:   ErrInvalidVersion,
@@ -115,7 +115,7 @@ func TestNewEnvelope_InvalidFields(t *testing.T) {
 		{
 			name:      "payload 为 nil",
 			id:        "evt-1",
-			eventType: EventTypeRating,
+			eventType: EventTypeTimeline,
 			version:   1,
 			payload:   nil,
 			wantErr:   ErrEmptyPayload,
@@ -123,7 +123,7 @@ func TestNewEnvelope_InvalidFields(t *testing.T) {
 		{
 			name:      "payload 为空的 RawMessage",
 			id:        "evt-1",
-			eventType: EventTypeRating,
+			eventType: EventTypeTimeline,
 			version:   1,
 			payload:   json.RawMessage{},
 			wantErr:   ErrEmptyPayload,
@@ -131,7 +131,7 @@ func TestNewEnvelope_InvalidFields(t *testing.T) {
 		{
 			name:      "payload 为非法 RawMessage",
 			id:        "evt-1",
-			eventType: EventTypeRating,
+			eventType: EventTypeTimeline,
 			version:   1,
 			payload:   json.RawMessage(`{"video_id":`),
 			wantErr:   ErrInvalidPayload,
@@ -139,7 +139,7 @@ func TestNewEnvelope_InvalidFields(t *testing.T) {
 		{
 			name:      "payload 为空 []byte",
 			id:        "evt-1",
-			eventType: EventTypeRating,
+			eventType: EventTypeTimeline,
 			version:   1,
 			payload:   []byte{},
 			wantErr:   ErrEmptyPayload,
@@ -147,7 +147,7 @@ func TestNewEnvelope_InvalidFields(t *testing.T) {
 		{
 			name:      "payload 为非法 []byte",
 			id:        "evt-1",
-			eventType: EventTypeRating,
+			eventType: EventTypeTimeline,
 			version:   1,
 			payload:   []byte(`not json`),
 			wantErr:   ErrInvalidPayload,
@@ -178,7 +178,7 @@ func TestEnvelope_Validate(t *testing.T) {
 			name: "合法信封",
 			env: &Envelope{
 				ID:         "evt-1",
-				Type:       EventTypeRating,
+				Type:       EventTypeTimeline,
 				Version:    1,
 				OccurredAt: time.Now().UTC(),
 				Payload:    json.RawMessage(`{"video_id":42}`),
@@ -188,7 +188,7 @@ func TestEnvelope_Validate(t *testing.T) {
 			name: "缺少 payload",
 			env: &Envelope{
 				ID:      "evt-1",
-				Type:    EventTypeRating,
+				Type:    EventTypeTimeline,
 				Version: 1,
 			},
 			wantErr: ErrEmptyPayload,
@@ -197,7 +197,7 @@ func TestEnvelope_Validate(t *testing.T) {
 			name: "payload 不是合法 JSON",
 			env: &Envelope{
 				ID:      "evt-1",
-				Type:    EventTypeRating,
+				Type:    EventTypeTimeline,
 				Version: 1,
 				Payload: json.RawMessage(`{oops}`),
 			},
@@ -206,7 +206,7 @@ func TestEnvelope_Validate(t *testing.T) {
 		{
 			name: "缺少 ID",
 			env: &Envelope{
-				Type:    EventTypeRating,
+				Type:    EventTypeTimeline,
 				Version: 1,
 				Payload: json.RawMessage(`{}`),
 			},
@@ -262,7 +262,7 @@ func TestEnvelope_Marshal_Errors(t *testing.T) {
 
 	invalid := &Envelope{
 		ID:      "evt-1",
-		Type:    EventTypeRating,
+		Type:    EventTypeTimeline,
 		Version: 1,
 		Payload: json.RawMessage(`not json`),
 	}
@@ -297,7 +297,7 @@ func TestUnmarshalEnvelope_Errors(t *testing.T) {
 		},
 		{
 			name:    "缺少 ID",
-			body:    `{"type":"rating","version":1,"payload":{}}`,
+			body:    `{"type":"timeline","version":1,"payload":{}}`,
 			wantErr: ErrEmptyID,
 		},
 		{
@@ -307,12 +307,12 @@ func TestUnmarshalEnvelope_Errors(t *testing.T) {
 		},
 		{
 			name:    "缺少 version",
-			body:    `{"id":"evt-1","type":"rating","payload":{}}`,
+			body:    `{"id":"evt-1","type":"timeline","payload":{}}`,
 			wantErr: ErrInvalidVersion,
 		},
 		{
 			name:    "缺少 payload",
-			body:    `{"id":"evt-1","type":"rating","version":1}`,
+			body:    `{"id":"evt-1","type":"timeline","version":1}`,
 			wantErr: ErrEmptyPayload,
 		},
 	}
@@ -343,7 +343,7 @@ func TestEnvelope_Decode_Errors(t *testing.T) {
 	var got testEvent
 	require.ErrorIs(t, nilEnv.Decode(&got), ErrNilEnvelope)
 
-	empty := &Envelope{ID: "evt-1", Type: EventTypeRating, Version: 1}
+	empty := &Envelope{ID: "evt-1", Type: EventTypeTimeline, Version: 1}
 	require.ErrorIs(t, empty.Decode(&got), ErrEmptyPayload)
 
 	// payload 与目标类型不匹配
@@ -398,7 +398,6 @@ func TestMarshalPayload_Errors(t *testing.T) {
 func TestEventTypeConstants(t *testing.T) {
 	types := []EventType{
 		EventTypeTimeline,
-		EventTypeRating,
 		EventTypeComment,
 		EventTypeSocial,
 		EventTypePopularity,
