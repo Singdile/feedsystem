@@ -3,6 +3,7 @@ package video
 import (
 	"feedsystem/internal/config"
 	"feedsystem/internal/data"
+	outboxmodel "feedsystem/internal/model/outbox"
 	"feedsystem/internal/model/video"
 	"fmt"
 	"sync"
@@ -38,7 +39,7 @@ func newTestDB(t *testing.T) *gorm.DB {
 
 	db, err := data.NewDB(base) // 临时库建立连接
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&video.Video{}, &video.VideoRating{}, &video.Comment{}))
+	require.NoError(t, db.AutoMigrate(&video.Video{}, &video.VideoRating{}, &video.Comment{}, &outboxmodel.RatingOutbox{}))
 
 	t.Cleanup(func() {
 		data.CloseDB(db)

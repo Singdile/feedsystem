@@ -3,8 +3,10 @@ package video
 import (
 	"context"
 	"errors"
+	"feedsystem/internal/model/outbox"
 	"feedsystem/internal/model/video"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -137,6 +139,29 @@ func (p *ratingCommandPersistence) Persist(ctx context.Context, command video.Ra
 			PreviousStatus: current.Status,
 			Status:         command.Status,
 			Version:        command.Version,
+		}
+
+		// 同步写入RatingOutbox
+		if result.Applied && result.PreviousStatus != result.Status {
+			occurredAt := command.OccurredAt
+			if occurredAt.IsZero() {
+				occurredAt = time.Now()
+			}
+
+			row := outbox.RatingOutbox{
+				EventID:    video.RatingChangedEventID(command.AccountID, command.VideoID, command.Version),
+				AccountID:  command.AccountID,
+				VideoID:    command.VideoID,
+				Version:    command.Version,
+				OldStatus:  result.PreviousStatus,
+				NewStatus:  result.Status,
+				Status:     outbox.StatusPending,
+				OccurredAt: occurredAt,
+			}
+
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+				return err
+			}
 		}
 		return nil
 	})
