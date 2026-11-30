@@ -34,7 +34,7 @@ func (m *MockCacheSetter) Del(ctx context.Context, key string) error {
 
 var _ cacheSetter = (*MockCacheSetter)(nil)
 
-const testPopularityKey = "idem:popularity:evt-popularity"
+const testPopularityKey = "idem:popularity:evt-test"
 
 func testPopularityEvent() video.PopularityEvent {
 	return video.PopularityEvent{
@@ -71,7 +71,7 @@ func TestPopularityHandler(t *testing.T) {
 		cache := new(MockCacheSetter)
 
 		msg := rawMessage([]byte("not-json"))
-		require.Error(t, PopularityHandler(cache)(context.Background(), msg))
+		require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
 
 		require.True(t, msg.accepted)
 		require.False(t, msg.requeued)
@@ -79,11 +79,11 @@ func TestPopularityHandler(t *testing.T) {
 		cache.AssertNotCalled(t, "UpdatePopularity")
 	})
 
-	t.Run("事件类型不匹配", func(t *testing.T) {
+	t.Run("未知事件类型直接确认", func(t *testing.T) {
 		cache := new(MockCacheSetter)
 
 		msg := envelopeMessage(t, messaging.EventTypeRating, event)
-		require.Error(t, PopularityHandler(cache)(context.Background(), msg))
+		require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
 
 		require.True(t, msg.accepted)
 		require.False(t, msg.requeued)
@@ -179,6 +179,83 @@ func TestPopularityHandler(t *testing.T) {
 		require.True(t, msg.accepted)
 		require.False(t, msg.requeued)
 		cache.AssertExpectations(t)
+	})
+}
+
+// TestPopularityHandlerRatingChanged 验证 rating.changed 事件按点赞变化量更新热度。
+func TestPopularityHandlerRatingChanged(t *testing.T) {
+	const videoID = uint(7)
+
+	tests := []struct {
+		name      string
+		oldStatus int8
+		newStatus int8
+		wantDelta float64
+	}{
+		{name: "none to like", oldStatus: video.StatusNone, newStatus: video.StatusLike, wantDelta: 1},
+		{name: "like to none", oldStatus: video.StatusLike, newStatus: video.StatusNone, wantDelta: -1},
+		{name: "like to dislike", oldStatus: video.StatusLike, newStatus: video.StatusDislike, wantDelta: -1},
+		{name: "dislike to like", oldStatus: video.StatusDislike, newStatus: video.StatusLike, wantDelta: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := new(MockCacheSetter)
+			expectSetNX(cache, true, nil).Once()
+			cache.On("UpdatePopularity", mock.Anything, videoID, tt.wantDelta).Return(nil).Once()
+
+			event := video.RatingChangedEvent{
+				AccountID: 9,
+				VideoID:   videoID,
+				OldStatus: tt.oldStatus,
+				NewStatus: tt.newStatus,
+				Version:   3,
+			}
+			msg := envelopeMessage(t, messaging.EventTypeRatingChanged, event)
+
+			require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
+
+			require.True(t, msg.accepted)
+			require.False(t, msg.requeued)
+			cache.AssertExpectations(t)
+		})
+	}
+
+	t.Run("delta 为零时只确认", func(t *testing.T) {
+		cache := new(MockCacheSetter)
+
+		event := video.RatingChangedEvent{
+			VideoID:   videoID,
+			OldStatus: video.StatusNone,
+			NewStatus: video.StatusDislike,
+			Version:   3,
+		}
+		msg := envelopeMessage(t, messaging.EventTypeRatingChanged, event)
+
+		require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
+
+		require.True(t, msg.accepted)
+		require.False(t, msg.requeued)
+		cache.AssertNotCalled(t, "SetNX")
+		cache.AssertNotCalled(t, "UpdatePopularity")
+	})
+
+	t.Run("重复事件直接确认", func(t *testing.T) {
+		cache := new(MockCacheSetter)
+		expectSetNX(cache, false, nil).Once()
+
+		event := video.RatingChangedEvent{
+			VideoID:   videoID,
+			OldStatus: video.StatusNone,
+			NewStatus: video.StatusLike,
+			Version:   3,
+		}
+		msg := envelopeMessage(t, messaging.EventTypeRatingChanged, event)
+
+		require.NoError(t, PopularityHandler(cache)(context.Background(), msg))
+
+		require.True(t, msg.accepted)
+		cache.AssertNotCalled(t, "UpdatePopularity")
 	})
 }
 
