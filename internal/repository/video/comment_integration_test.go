@@ -206,3 +206,65 @@ func TestCommentRepo_ListByVideoID(t *testing.T) {
 		require.Len(t, got, 0)
 	})
 }
+
+// TestCommentRepo_InvalidatesStatsCache 验证评论变化只失效可变计数缓存，
+// 静态实体缓存保持不动。
+func TestCommentRepo_InvalidatesStatsCache(t *testing.T) {
+	db := newTestDB(t)
+	cache, mr := newTestRedis(t)
+	repo := NewCommentRepo(db, cache)
+
+	seedVideo(t, db, video.Video{ID: 1, AuthorID: 1})
+
+	statsKey := cache.Key("video:stats:%d", 1)
+	entityKey := cache.Key("video:entity:%d", 1)
+
+	comment := &video.Comment{
+		EventID:   "evt-comment-stats-1",
+		VideoID:   1,
+		AuthorID:  1,
+		AccountID: 1,
+		UserName:  "tester",
+		Content:   "hello",
+	}
+
+	mr.Set(statsKey, `{"liked_count":0,"disliked_count":0,"comment_count":0}`)
+	mr.Set(entityKey, `{"id":1}`)
+
+	require.NoError(t, repo.Create(t.Context(), comment))
+	require.False(t, mr.Exists(statsKey), "创建评论后应失效 stats")
+	require.True(t, mr.Exists(entityKey), "创建评论不应失效 entity")
+
+	mr.Set(statsKey, `{"liked_count":0,"disliked_count":0,"comment_count":1}`)
+
+	require.NoError(t, repo.Delete(t.Context(), comment.ID))
+	require.False(t, mr.Exists(statsKey), "删除评论后应失效 stats")
+	require.True(t, mr.Exists(entityKey), "删除评论不应失效 entity")
+}
+
+// TestCommentRepo_DuplicateCreateStillInvalidatesStats 验证幂等分支也不会留下旧 stats。
+func TestCommentRepo_DuplicateCreateStillInvalidatesStats(t *testing.T) {
+	db := newTestDB(t)
+	cache, mr := newTestRedis(t)
+	repo := NewCommentRepo(db, cache)
+
+	seedVideo(t, db, video.Video{ID: 1, AuthorID: 1})
+
+	comment := &video.Comment{
+		EventID:   "evt-comment-stats-dup",
+		VideoID:   1,
+		AuthorID:  1,
+		AccountID: 1,
+		UserName:  "tester",
+		Content:   "hello",
+	}
+	require.NoError(t, repo.Create(t.Context(), comment))
+
+	statsKey := cache.Key("video:stats:%d", 1)
+	mr.Set(statsKey, `{"liked_count":0,"disliked_count":0,"comment_count":1}`)
+
+	duplicate := *comment
+	require.NoError(t, repo.Create(t.Context(), &duplicate))
+
+	require.False(t, mr.Exists(statsKey), "重复事件也应失效 stats")
+}

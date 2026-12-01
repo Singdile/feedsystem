@@ -59,8 +59,8 @@ func (r *commentRepo) Create(ctx context.Context, c *video.Comment) error {
 		return err
 	}
 
-	if err := r.cache.Del(ctx, r.cache.Key("video:entity:%d", c.VideoID)); err != nil {
-		log.Printf("failed to cache video:entity:%d", c.VideoID)
+	if err := r.cache.Del(ctx, r.cache.Key("video:stats:%d", c.VideoID)); err != nil {
+		log.Printf("failed to invalidate video:stats:%d", c.VideoID)
 	}
 	return err
 }
@@ -88,8 +88,8 @@ func (r *commentRepo) Delete(ctx context.Context, commentID uint) error {
 		return err
 	}
 
-	if err := r.cache.Del(ctx, r.cache.Key("video:entity:%d", comment.VideoID)); err != nil {
-		log.Printf("failed to cache video:entity:%d", comment.VideoID)
+	if err := r.cache.Del(ctx, r.cache.Key("video:stats:%d", comment.VideoID)); err != nil {
+		log.Printf("failed to invalidate video:stats:%d", comment.VideoID)
 	}
 	return err
 }
