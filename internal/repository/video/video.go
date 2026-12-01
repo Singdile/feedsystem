@@ -365,7 +365,7 @@ func (r *videoRepo) ListTagNames(ctx context.Context) (map[uint]string, error) {
 	return out, nil
 }
 
-// 查询视频的 likedcount 和 dislikedcount
+// 查询视频的 likedcount, dislikedcount, commentcount
 func (r *videoRepo) GetStatsByIDs(ctx context.Context, ids []uint) (map[uint]video.VideoStats, error) {
 	if len(ids) == 0 {
 		return map[uint]video.VideoStats{}, nil
@@ -375,12 +375,13 @@ func (r *videoRepo) GetStatsByIDs(ctx context.Context, ids []uint) (map[uint]vid
 		ID            uint
 		LikedCount    uint
 		DislikedCount uint
+		CommentCount  uint
 	}
 
 	var rows []row
 	err := r.db.WithContext(ctx).
 		Model(&video.Video{}).
-		Select("id, liked_count, disliked_count").
+		Select("id, liked_count, disliked_count,comment_count").
 		Where("id IN ?", ids).
 		Scan(&rows).Error
 
@@ -393,6 +394,7 @@ func (r *videoRepo) GetStatsByIDs(ctx context.Context, ids []uint) (map[uint]vid
 		result[item.ID] = video.VideoStats{
 			LikedCount:    item.LikedCount,
 			DislikedCount: item.DislikedCount,
+			CommentCount:  item.CommentCount,
 		}
 	}
 	return result, nil

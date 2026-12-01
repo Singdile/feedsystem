@@ -84,6 +84,7 @@ func (b *VideoViewBuilder) BuildSome(ctx context.Context, videos []videomodel.Vi
 				if stats, ok := statsMap[views[i].ID]; ok {
 					views[i].LikedCount = stats.LikedCount
 					views[i].DislikedCount = stats.DislikedCount
+					views[i].CommentCount = stats.CommentCount
 				}
 			}
 		}
@@ -112,6 +113,7 @@ func (b *VideoViewBuilder) BuildOne(ctx context.Context, video videomodel.Video)
 		} else if stats, ok := statsMap[video.ID]; ok {
 			view.LikedCount = stats.LikedCount
 			view.DislikedCount = stats.DislikedCount
+			view.CommentCount = stats.CommentCount
 		}
 	}
 	return view, nil
