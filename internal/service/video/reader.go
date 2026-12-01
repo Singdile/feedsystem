@@ -114,7 +114,9 @@ func (r *VideoReader) GetByID(ctx context.Context, id uint) (*video.Video, error
 			r.cache.SetBytes(ctx, key, b, entityCacheTTL)
 		}
 		r.localcache.Set(key, entity, l1CacheTTL)
-		return v, nil
+
+		normalized := entity.ToVideo()
+		return &normalized, nil
 	})
 
 	if err != nil {
@@ -194,7 +196,6 @@ func (r *VideoReader) GetByIDs(ctx context.Context, ids []uint) ([]video.Video, 
 		}
 
 		for _, v := range videoBatch {
-			videoMap[v.ID] = v
 			// 回填redis,localcache
 			entity := v.ToVideoEntityCache()
 			if b, err := json.Marshal(entity); err != nil {
@@ -204,6 +205,8 @@ func (r *VideoReader) GetByIDs(ctx context.Context, ids []uint) ([]video.Video, 
 				r.cache.SetBytes(ctx, key, b, entityCacheTTL)
 				r.localcache.Set(key, entity, l1CacheTTL)
 			}
+
+			videoMap[v.ID] = entity.ToVideo()
 		}
 
 	}

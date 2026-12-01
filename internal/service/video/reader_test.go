@@ -153,7 +153,6 @@ func readerTestVideo(id uint) videomodel.Video {
 	return videomodel.Video{
 		ID: id, AuthorID: 7, Username: "author", Title: fmt.Sprintf("video-%d", id),
 		VideoKey: fmt.Sprintf("videos/%d.mp4", id), CoverKey: fmt.Sprintf("covers/%d.jpg", id),
-		LikedCount: 5, DislikedCount: 2, CommentCount: 8,
 		CreatedAt: time.Date(2026, time.November, 5, 8, 0, 0, 0, time.UTC),
 		TagIDs:    []uint{},
 	}
@@ -438,7 +437,7 @@ func TestVideoReaderExpiredL1FallsBack(t *testing.T) {
 	reader := NewVideoReader(repo, cache)
 	old := readerTestVideo(42)
 	fresh := old
-	fresh.LikedCount = 6
+	fresh.Title = "video-42-fresh"
 	// 注入已过期条目，不使用 Sleep，也不引入主动失效行为。
 	reader.localcache = localcache.NewFrom(l1CacheTTL, 0, map[string]localcache.Item{
 		"video:entity:42": {Object: old.ToVideoEntityCache(), Expiration: time.Now().Add(-time.Second).UnixNano()},
@@ -616,4 +615,54 @@ func TestVideoReaderFillTagIDsError(t *testing.T) {
 
 	require.ErrorIs(t, err, dbErr)
 	require.Nil(t, videos[0].TagIDs, "查询失败时应保持 nil，留待下次重试")
+}
+
+// TestVideoReaderStripsCounts 验证计数不经过实体缓存：冷读（L3）与热读（L1）都必须是 0。
+func TestVideoReaderStripsCounts(t *testing.T) {
+	cache := newReaderTestCache()
+	v := readerTestVideo(42)
+	v.LikedCount = 5
+	v.DislikedCount = 2
+	v.CommentCount = 8
+
+	repo := &readerTestRepo{find: func(context.Context, uint) (*videomodel.Video, error) {
+		return &v, nil
+	}}
+	reader := NewVideoReader(repo, cache)
+
+	cold, err := reader.GetByID(t.Context(), 42)
+	require.NoError(t, err)
+	require.Zero(t, cold.LikedCount, "DB 计数不应穿透到读模型")
+	require.Zero(t, cold.DislikedCount)
+	require.Zero(t, cold.CommentCount)
+
+	warm, err := reader.GetByID(t.Context(), 42)
+	require.NoError(t, err)
+	require.Zero(t, warm.LikedCount)
+	require.Zero(t, warm.DislikedCount)
+	require.Zero(t, warm.CommentCount)
+
+	require.Len(t, repo.findCalls, 1, "第二次应命中缓存")
+}
+
+// TestVideoReaderGetByIDsStripsCounts 验证批量回源同样剥离计数。
+func TestVideoReaderGetByIDsStripsCounts(t *testing.T) {
+	cache := newReaderTestCache()
+	v := readerTestVideo(7)
+	v.LikedCount = 5
+	v.DislikedCount = 2
+	v.CommentCount = 8
+
+	repo := &readerTestRepo{batch: func(context.Context, []uint) ([]videomodel.Video, error) {
+		return []videomodel.Video{v}, nil
+	}}
+	reader := NewVideoReader(repo, cache)
+
+	result, err := reader.GetByIDs(t.Context(), []uint{7})
+
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	require.Zero(t, result[0].LikedCount)
+	require.Zero(t, result[0].DislikedCount)
+	require.Zero(t, result[0].CommentCount)
 }

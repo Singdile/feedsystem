@@ -139,18 +139,15 @@ func DecodeCursor(cursorStr string) (Cursor, error) {
 // 直接用 json.Marshal(video.Video) 缓存会丢失这两个 key，导致 BuildViews 无法生成 URL。
 // 因此缓存使用本 DTO（含内部 key），读回时再转回 video.Video。
 type VideoEntityCache struct {
-	ID            uint      `json:"id"`
-	AuthorID      uint      `json:"author_id"`
-	Username      string    `json:"username"`
-	Title         string    `json:"title"`
-	Description   string    `json:"description,omitempty"`
-	VideoKey      string    `json:"video_key"`
-	CoverKey      string    `json:"cover_key"`
-	CreatedAt     time.Time `json:"created_at"`
-	LikedCount    uint      `json:"liked_count"`
-	DislikedCount uint      `json:"disliked_count"`
-	CommentCount  uint      `json:"comment_count"` // 视频评论总数
-	TagIDs        []uint    `json:"tag_ids"`
+	ID          uint      `json:"id"`
+	AuthorID    uint      `json:"author_id"`
+	Username    string    `json:"username"`
+	Title       string    `json:"title"`
+	Description string    `json:"description,omitempty"`
+	VideoKey    string    `json:"video_key"`
+	CoverKey    string    `json:"cover_key"`
+	CreatedAt   time.Time `json:"created_at"`
+	TagIDs      []uint    `json:"tag_ids"`
 }
 
 func cloneIDs(ids []uint) []uint {
@@ -162,34 +159,28 @@ func cloneIDs(ids []uint) []uint {
 
 func (v Video) ToVideoEntityCache() VideoEntityCache {
 	return VideoEntityCache{
-		ID:            v.ID,
-		AuthorID:      v.AuthorID,
-		Username:      v.Username,
-		Title:         v.Title,
-		Description:   v.Description,
-		VideoKey:      v.VideoKey,
-		CoverKey:      v.CoverKey,
-		CreatedAt:     v.CreatedAt,
-		LikedCount:    v.LikedCount,
-		DislikedCount: v.DislikedCount,
-		CommentCount:  v.CommentCount,
-		TagIDs:        cloneIDs(v.TagIDs),
+		ID:          v.ID,
+		AuthorID:    v.AuthorID,
+		Username:    v.Username,
+		Title:       v.Title,
+		Description: v.Description,
+		VideoKey:    v.VideoKey,
+		CoverKey:    v.CoverKey,
+		CreatedAt:   v.CreatedAt,
+		TagIDs:      cloneIDs(v.TagIDs),
 	}
 }
 
 func (c VideoEntityCache) ToVideo() Video {
 	return Video{
-		ID:            c.ID,
-		AuthorID:      c.AuthorID,
-		Username:      c.Username,
-		Title:         c.Title,
-		Description:   c.Description,
-		VideoKey:      c.VideoKey,
-		CoverKey:      c.CoverKey,
-		CreatedAt:     c.CreatedAt,
-		LikedCount:    c.LikedCount,
-		DislikedCount: c.DislikedCount,
-		CommentCount:  c.CommentCount,
-		TagIDs:        cloneIDs(c.TagIDs),
+		ID:          c.ID,
+		AuthorID:    c.AuthorID,
+		Username:    c.Username,
+		Title:       c.Title,
+		Description: c.Description,
+		VideoKey:    c.VideoKey,
+		CoverKey:    c.CoverKey,
+		CreatedAt:   c.CreatedAt,
+		TagIDs:      cloneIDs(c.TagIDs),
 	}
 }
