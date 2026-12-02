@@ -1,6 +1,7 @@
 services:
   mysql:
-    image: mysql:8.0
+    # 固定到当前验证过的小版本，避免 8.0.x 漂移
+    image: mysql:8.0.46
     restart: always
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
@@ -19,13 +20,26 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+      start_period: 30s
 
   redis:
+    # 7.x 浮动 tag；需要完全可复现时请固定 patch 版本
     image: redis:7-alpine
     restart: always
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-123456}
-    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-123456}"]
+      TZ: "Asia/Shanghai"
+    # noeviction：不允许淘汰 State / Stream，写满后写操作会失败，需要监控
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - "${REDIS_PASSWORD:-123456}"
+      - --maxmemory
+      - "1gb"
+      - --maxmemory-policy
+      - "noeviction"
     ports:
       - "6379:6379"
     volumes:
@@ -35,9 +49,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+      start_period: 10s
 
   rabbitmq:
-    image: rabbitmq:4-management
+    # 4.3.x 固定小版本；RabbitMQ 4 默认支持 AMQP 1.0
+    image: rabbitmq:4.3-management
     restart: always
     ports:
       - "5672:5672"
@@ -45,6 +61,7 @@ services:
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-admin}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-password123}
+      TZ: "Asia/Shanghai"
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
@@ -57,17 +74,26 @@ services:
       start_period: 30s
 
   minio:
+    # 官方 latest 浮动的；需要复现时请换成具体的 RELEASE 标签
     image: quay.io/minio/minio:latest
     restart: always
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      TZ: "Asia/Shanghai"
     ports:
       - "9000:9000"   # S3 API
       - "9001:9001"   # Web 控制台
     volumes:
       - minio_data:/data
+    healthcheck:
+      # 镜像自带 mc；容器内的 local alias 指向本机
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 volumes:
   mysql_data:
