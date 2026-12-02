@@ -1,7 +1,10 @@
 package video
 
 import (
+	"context"
 	modelvideo "feedsystem/internal/model/video"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -412,4 +415,218 @@ func TestRatingCommandStoreApplyStateTTL(t *testing.T) {
 		require.NoError(t, err)
 		require.Positive(t, mr.TTL(keys.State))
 	})
+}
+
+func TestRatingCommandStoreSeedStateIfAbsentCreatesState(t *testing.T) {
+	store, mr, keys := newRatingCommandStoreTest(t)
+	seed := modelvideo.RatingSeed{Status: modelvideo.StatusLike, Version: 5}
+
+	state, err := store.SeedStateIfAbsent(
+		t.Context(),
+		testRatingAccountID,
+		testRatingVideoID,
+		seed,
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, testRatingAccountID, state.AccountID)
+	require.Equal(t, testRatingVideoID, state.VideoID)
+	require.Equal(t, modelvideo.StatusLike, state.Status)
+	require.Equal(t, int64(5), state.Version)
+
+	requireRatingState(t, mr, keys, map[string]string{
+		"status":            "1",
+		"version":           "5",
+		"enqueued_version":  "5",
+		"persisted_version": "5",
+		"updated_at":        strconv.FormatInt(testRatingNowMillis, 10),
+	})
+
+	ttl := mr.TTL(keys.State)
+	require.Positive(t, ttl)
+	require.LessOrEqual(t, ttl, time.Hour)
+
+	require.False(t, mr.Exists(keys.CommandStream), "回填不应产生 Stream 命令")
+	require.False(t, mr.Exists(keys.PersistPending), "回填不应写 pending")
+}
+
+func TestRatingCommandStoreSeedStateIfAbsentKeepsExisting(t *testing.T) {
+	store, mr, keys := newRatingCommandStoreTest(t)
+
+	mr.HSet(keys.State,
+		"status", "1",
+		"version", "9",
+		"persisted_version", "9",
+	)
+	mr.SetTTL(keys.State, time.Minute)
+
+	state, err := store.SeedStateIfAbsent(
+		t.Context(),
+		testRatingAccountID,
+		testRatingVideoID,
+		modelvideo.RatingSeed{Status: modelvideo.StatusNone, Version: 5},
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, modelvideo.StatusLike, state.Status)
+	require.Equal(t, int64(9), state.Version, "已存在的状态不应被 DB seed 覆盖")
+	require.Equal(t, "1", mr.HGet(keys.State, "status"))
+	require.Equal(t, "9", mr.HGet(keys.State, "version"))
+	require.Equal(t, time.Minute, mr.TTL(keys.State), "已存在时不应修改 TTL")
+}
+
+func TestRatingCommandStoreSeedStateIfAbsentRejectsInvalidArgs(t *testing.T) {
+	store, mr, keys := newRatingCommandStoreTest(t)
+
+	tests := []struct {
+		name      string
+		accountID uint
+		videoID   uint
+		seed      modelvideo.RatingSeed
+	}{
+		{name: "zero account", accountID: 0, videoID: 1},
+		{name: "zero video", accountID: 1, videoID: 0},
+		{name: "negative version", accountID: 1, videoID: 1, seed: modelvideo.RatingSeed{Version: -1}},
+		{name: "invalid status", accountID: 1, videoID: 1, seed: modelvideo.RatingSeed{Status: 2}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := store.SeedStateIfAbsent(t.Context(), tt.accountID, tt.videoID, tt.seed)
+			require.Error(t, err)
+			require.False(t, mr.Exists(keys.State))
+		})
+	}
+}
+
+func TestRatingCommandStoreSeedStateIfAbsentMalformedState(t *testing.T) {
+	store, mr, keys := newRatingCommandStoreTest(t)
+
+	// 缺少 version 字段，视为损坏。
+	mr.HSet(keys.State, "status", "1")
+
+	_, err := store.SeedStateIfAbsent(
+		t.Context(),
+		testRatingAccountID,
+		testRatingVideoID,
+		modelvideo.RatingSeed{Status: modelvideo.StatusNone, Version: 0},
+	)
+
+	require.Error(t, err)
+}
+
+func TestRatingCommandStoreSeedStateIfAbsentDoesNotOverrideApply(t *testing.T) {
+	store, mr, keys := newRatingCommandStoreTest(t)
+
+	seed := &modelvideo.RatingSeed{Status: modelvideo.StatusNone, Version: 0}
+	accepted, err := store.Apply(
+		t.Context(),
+		testRatingAccountID,
+		testRatingVideoID,
+		modelvideo.StatusLike,
+		seed,
+	)
+	require.NoError(t, err)
+	require.True(t, accepted.Changed)
+
+	state, err := store.SeedStateIfAbsent(
+		t.Context(),
+		testRatingAccountID,
+		testRatingVideoID,
+		modelvideo.RatingSeed{Status: modelvideo.StatusNone, Version: 0},
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, modelvideo.StatusLike, state.Status)
+	require.Equal(t, accepted.Version, state.Version)
+	require.Equal(t, "1", mr.HGet(keys.State, "version"))
+
+	entries, err := mr.Stream(keys.CommandStream)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "回填不应追加命令")
+
+	_, err = mr.ZScore(keys.PersistPending, keys.PendingMember)
+	require.NoError(t, err, "回填不应清理 pending")
+
+	require.Zero(t, mr.TTL(keys.State), "存在 pending 时不应设置 TTL")
+}
+
+func TestRatingCommandStoreSeedStateIfAbsentConcurrent(t *testing.T) {
+	store, mr, keys := newRatingCommandStoreTest(t)
+
+	const workers = 20
+	errs := make(chan error, workers)
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+
+			status := modelvideo.StatusLike
+			if i%2 == 0 {
+				status = modelvideo.StatusNone
+			}
+
+			_, err := store.SeedStateIfAbsent(
+				context.Background(),
+				testRatingAccountID,
+				testRatingVideoID,
+				modelvideo.RatingSeed{Status: status, Version: 5},
+			)
+			errs <- err
+		}(i)
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	require.Equal(t, "5", mr.HGet(keys.State, "version"))
+	require.Equal(t, "5", mr.HGet(keys.State, "enqueued_version"))
+	require.Equal(t, "5", mr.HGet(keys.State, "persisted_version"))
+	require.Contains(t, []string{"0", "1"}, mr.HGet(keys.State, "status"))
+	require.False(t, mr.Exists(keys.CommandStream))
+	require.False(t, mr.Exists(keys.PersistPending))
+}
+
+func TestParseSeedRatingResultErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		result any
+	}{
+		{name: "not a slice", result: "bad"},
+		{name: "wrong length", result: []any{int64(1), int64(0)}},
+		{name: "wrong code type", result: []any{"1", int64(0), int64(0)}},
+		{name: "malformed marker", result: []any{int64(-1), int64(0), int64(0)}},
+		{name: "wrong status type", result: []any{int64(0), "1", int64(0)}},
+		{name: "wrong version type", result: []any{int64(0), int64(1), "0"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state, err := parseSeedRatingResult(testRatingAccountID, testRatingVideoID, tt.result)
+			require.Error(t, err)
+			require.Equal(t, modelvideo.RatingState{}, state)
+		})
+	}
+}
+
+func TestParseSeedRatingResult(t *testing.T) {
+	state, err := parseSeedRatingResult(
+		testRatingAccountID,
+		testRatingVideoID,
+		[]any{int64(0), int64(1), int64(5)},
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, modelvideo.RatingState{
+		AccountID: testRatingAccountID,
+		VideoID:   testRatingVideoID,
+		Status:    modelvideo.StatusLike,
+		Version:   5,
+	}, state)
 }

@@ -143,3 +143,32 @@ func (r *ratingRepo) GetRatingSeed(ctx context.Context, accountID, videoID uint)
 
 	return video.RatingSeed{Status: row.Status, Version: row.Version}, nil
 }
+
+func (r *ratingRepo) GetRatingSeeds(ctx context.Context, accountID uint, videoIDs []uint) (map[uint]video.RatingSeed, error) {
+	if accountID == 0 || len(videoIDs) == 0 {
+		return map[uint]video.RatingSeed{}, nil
+	}
+
+	type row struct {
+		VideoID uint
+		Status  int8
+		Version int64
+	}
+
+	var rows []row
+	err := r.db.WithContext(ctx).Model(&video.VideoRating{}).Select("video_id", "status", "version").Where("account_id = ? AND video_id IN (?)", accountID, videoIDs).Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	result := make(map[uint]video.RatingSeed, len(videoIDs))
+
+	for _, id := range videoIDs {
+		result[id] = video.RatingSeed{Status: video.StatusNone, Version: 0}
+	}
+
+	for _, row := range rows {
+		result[row.VideoID] = video.RatingSeed{Status: row.Status, Version: row.Version}
+	}
+	return result, nil
+}

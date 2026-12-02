@@ -275,3 +275,95 @@ func parseApplyRatingResult(result any) (video.RatingAccepted, error) {
 
 	return video.RatingAccepted{Status: int8(status), Version: version, Changed: changed == 1}, nil
 }
+
+func (s *ratingCommandStore) SeedStateIfAbsent(ctx context.Context, accountID, videoID uint, seed video.RatingSeed) (video.RatingState, error) {
+	// 参数检验
+	if accountID == 0 || videoID == 0 {
+		return video.RatingState{},
+			errors.New("rating account/video id must be greater than zero")
+	}
+	if seed.Version < 0 {
+		return video.RatingState{}, errors.New("invalid rating seed version")
+	}
+
+	if !validRatingStatus(seed.Status) {
+		return video.RatingState{}, errors.New("invalid rating seed status")
+	}
+
+	keys, err := s.keySpace.KeysFor(accountID, videoID)
+	if err != nil {
+		return video.RatingState{}, err
+	}
+
+	args := []any{int64(seed.Status), seed.Version, s.now().UnixMilli(), s.stateTTL.Milliseconds()}
+	result, err := s.cache.RunScript(ctx, seedRatingStateScript, []string{keys.State}, args...)
+	if err != nil {
+		return video.RatingState{}, err
+	}
+
+	return parseSeedRatingResult(accountID, videoID, result)
+}
+
+// state 不存在，新建state
+// state 存在，返回state
+var seedRatingStateScript = redis.NewScript(`
+local status  = tonumber(ARGV[1])
+local version = tonumber(ARGV[2])
+local now     = tonumber(ARGV[3])
+local ttl     = tonumber(ARGV[4])
+
+if redis.call('EXISTS', KEYS[1]) == 0 then
+    redis.call(
+        'HSET', KEYS[1],
+        'status', status,
+        'version', version,
+        'enqueued_version', version,
+        'persisted_version', version,
+        'updated_at', now
+    )
+    redis.call('PEXPIRE', KEYS[1], ttl)
+    return {1, status, version}
+end
+
+local currentStatus  = tonumber(redis.call('HGET', KEYS[1], 'status'))
+local currentVersion = tonumber(redis.call('HGET', KEYS[1], 'version'))
+
+if not currentStatus or not currentVersion then
+    return {-1, 0, 0}
+end
+
+return {0, currentStatus, currentVersion}
+`)
+
+func parseSeedRatingResult(accountID, videoID uint, result any) (video.RatingState, error) {
+	values, ok := result.([]any)
+	if !ok || len(values) != 3 {
+		return video.RatingState{}, fmt.Errorf("unexpected seed rating result: %v", result)
+	}
+
+	code, ok := values[0].(int64)
+	if !ok {
+		return video.RatingState{}, fmt.Errorf("invalid seed rating code: %v", values[0])
+	}
+	if code < 0 {
+		return video.RatingState{}, fmt.Errorf(
+			"malformed rating state for %d:%d", accountID, videoID,
+		)
+	}
+
+	status, ok := values[1].(int64)
+	if !ok {
+		return video.RatingState{}, fmt.Errorf("invalid seed rating status")
+	}
+	version, ok := values[2].(int64)
+	if !ok {
+		return video.RatingState{}, fmt.Errorf("invalid seed rating version")
+	}
+
+	return video.RatingState{
+		AccountID: accountID,
+		VideoID:   videoID,
+		Status:    int8(status),
+		Version:   version,
+	}, nil
+}
