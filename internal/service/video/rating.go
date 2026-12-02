@@ -25,11 +25,13 @@ type RatingStore interface {
 	Apply(ctx context.Context, accountID, videoID uint, status int8, seed *video.RatingSeed) (video.RatingAccepted, error)
 	GetState(ctx context.Context, accountID, videoID uint) (video.RatingState, error)
 	GetStates(ctx context.Context, accountID uint, videoIDs []uint) (map[uint]int8, error)
+	SeedStateIfAbsent(ctx context.Context, accountID, videoID uint, seed video.RatingSeed) (video.RatingState, error)
 }
 
 // 读用户对视频的评价(DB)
 type RatingSeedLoader interface {
 	GetRatingSeed(ctx context.Context, accountID, videoID uint) (video.RatingSeed, error)
+	GetRatingSeeds(ctx context.Context, accountID uint, videoIDs []uint) (map[uint]video.RatingSeed, error)
 }
 
 type RatingService struct {
@@ -97,6 +99,7 @@ func (s *RatingService) GetUserRating(ctx context.Context, accountID uint, video
 		return s.RateRepo.GetRating(ctx, videoID, accountID)
 	}
 
+	// 从cache中获取state
 	state, err := s.Store.GetState(ctx, accountID, videoID)
 	if err == nil {
 		return state.Status, nil
@@ -104,9 +107,26 @@ func (s *RatingService) GetUserRating(ctx context.Context, accountID uint, video
 
 	if !errors.Is(err, video.ErrRatingStateMissing) {
 		log.Printf("read state failed, fallback to DB: %v", err)
+		return s.RateRepo.GetRating(ctx, videoID, accountID)
 	}
 
-	return s.RateRepo.GetRating(ctx, videoID, accountID)
+	if s.Seeds == nil {
+		return s.RateRepo.GetRating(ctx, videoID, accountID)
+	}
+
+	// 尝试回填state
+	seed, err := s.Seeds.GetRatingSeed(ctx, accountID, videoID)
+	if err != nil {
+		return 0, err
+	}
+
+	seeded, err := s.Store.SeedStateIfAbsent(ctx, accountID, videoID, seed)
+	if err != nil {
+		log.Printf("seed rating state failed account=%d videoID=%d: %v", accountID, videoID, err)
+		return seed.Status, nil
+	}
+
+	return seeded.Status, nil
 }
 
 // GetUserRatings 接收用户id，视频ids，查询用户对一批视频的评价
@@ -136,7 +156,7 @@ func (s *RatingService) GetUserRatings(ctx context.Context, accountID uint, vide
 		missing = append(missing, id)
 	}
 
-	if len(missing) > 0 {
+	if len(missing) > 0 && s.Seeds == nil {
 		dbStatuses, dbErr := s.RateRepo.GetRatings(ctx, missing, accountID)
 		if dbErr != nil {
 			return nil, dbErr
@@ -144,6 +164,27 @@ func (s *RatingService) GetUserRatings(ctx context.Context, accountID uint, vide
 
 		for _, id := range missing {
 			result[id] = dbStatuses[id]
+		}
+	} else if len(missing) > 0 && s.Seeds != nil {
+		mapSeeds, err := s.Seeds.GetRatingSeeds(ctx, accountID, missing)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, id := range missing {
+			seed, ok := mapSeeds[id]
+			if !ok {
+				seed = video.RatingSeed{Status: video.StatusNone}
+			}
+
+			state, err := s.Store.SeedStateIfAbsent(ctx, accountID, id, seed)
+			if err != nil {
+				log.Printf("seed rating state failed account=%d video=%d: %v", accountID, id, err)
+				result[id] = seed.Status
+				continue
+			}
+
+			result[id] = state.Status
 		}
 	}
 

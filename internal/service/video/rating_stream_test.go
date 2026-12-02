@@ -44,6 +44,16 @@ func (s *fakeRatingStore) GetStates(
 	return statuses, args.Error(1)
 }
 
+func (s *fakeRatingStore) SeedStateIfAbsent(
+	ctx context.Context,
+	accountID, videoID uint,
+	seed videomodel.RatingSeed,
+) (videomodel.RatingState, error) {
+	args := s.Called(ctx, accountID, videoID, seed)
+	state, _ := args.Get(0).(videomodel.RatingState)
+	return state, args.Error(1)
+}
+
 // fakeRatingSeedLoader 替换 MySQL Seed 查询。
 type fakeRatingSeedLoader struct{ mock.Mock }
 
@@ -54,6 +64,16 @@ func (l *fakeRatingSeedLoader) GetRatingSeed(
 	args := l.Called(ctx, accountID, videoID)
 	seed, _ := args.Get(0).(videomodel.RatingSeed)
 	return seed, args.Error(1)
+}
+
+func (l *fakeRatingSeedLoader) GetRatingSeeds(
+	ctx context.Context,
+	accountID uint,
+	videoIDs []uint,
+) (map[uint]videomodel.RatingSeed, error) {
+	args := l.Called(ctx, accountID, videoIDs)
+	seeds, _ := args.Get(0).(map[uint]videomodel.RatingSeed)
+	return seeds, args.Error(1)
 }
 
 var (
@@ -222,6 +242,21 @@ func TestRatingServiceSetUserRatingStream(t *testing.T) {
 
 // ---------- 读路径 ----------
 
+// newRatingStreamReadTestWithoutSeeds 构造未装配 seed loader 的读路径服务。
+func newRatingStreamReadTestWithoutSeeds(t *testing.T) (*RatingService, *ratingTestRepo, *fakeRatingStore) {
+	t.Helper()
+
+	repo := &ratingTestRepo{}
+	repo.Test(t)
+	t.Cleanup(func() { repo.AssertExpectations(t) })
+
+	store := &fakeRatingStore{}
+	store.Test(t)
+	t.Cleanup(func() { store.AssertExpectations(t) })
+
+	return NewRatingService(repo, store, nil), repo, store
+}
+
 func TestRatingServiceGetUserRatingStream(t *testing.T) {
 	const (
 		accountID = uint(7)
@@ -229,6 +264,7 @@ func TestRatingServiceGetUserRatingStream(t *testing.T) {
 	)
 
 	redisErr := errors.New("redis unavailable")
+	seedErr := errors.New("seed unavailable")
 	dbErr := errors.New("database unavailable")
 
 	t.Run("State 命中时直接返回", func(t *testing.T) {
@@ -245,17 +281,73 @@ func TestRatingServiceGetUserRatingStream(t *testing.T) {
 		repo.AssertNotCalled(t, "GetRating", mock.Anything, mock.Anything, mock.Anything)
 	})
 
-	t.Run("State 缺失时回落 DB", func(t *testing.T) {
-		svc, repo, store, _ := newRatingStreamReadTest(t)
+	t.Run("State 缺失时用 DB seed 回填并返回", func(t *testing.T) {
+		svc, repo, store, seeds := newRatingStreamReadTest(t)
+		seed := videomodel.RatingSeed{Status: videomodel.StatusDislike, Version: 5}
+
 		store.On("GetState", t.Context(), accountID, videoID).
 			Return(videomodel.RatingState{}, videomodel.ErrRatingStateMissing).Once()
-		repo.On("GetRating", t.Context(), videoID, accountID).
-			Return(videomodel.StatusDislike, nil).Once()
+		seeds.On("GetRatingSeed", t.Context(), accountID, videoID).Return(seed, nil).Once()
+		store.On("SeedStateIfAbsent", t.Context(), accountID, videoID, seed).
+			Return(videomodel.RatingState{
+				Status:  videomodel.StatusDislike,
+				Version: 5,
+			}, nil).Once()
 
 		stat, err := svc.GetUserRating(t.Context(), accountID, videoID)
 
 		require.NoError(t, err)
 		require.Equal(t, videomodel.StatusDislike, stat)
+		repo.AssertNotCalled(t, "GetRating", mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("回填时返回 Redis 中的最新状态", func(t *testing.T) {
+		svc, _, store, seeds := newRatingStreamReadTest(t)
+		seed := videomodel.RatingSeed{Status: videomodel.StatusNone, Version: 0}
+
+		store.On("GetState", t.Context(), accountID, videoID).
+			Return(videomodel.RatingState{}, videomodel.ErrRatingStateMissing).Once()
+		seeds.On("GetRatingSeed", t.Context(), accountID, videoID).Return(seed, nil).Once()
+		store.On("SeedStateIfAbsent", t.Context(), accountID, videoID, seed).
+			Return(videomodel.RatingState{
+				Status:  videomodel.StatusLike,
+				Version: 1,
+			}, nil).Once()
+
+		stat, err := svc.GetUserRating(t.Context(), accountID, videoID)
+
+		require.NoError(t, err)
+		require.Equal(t, videomodel.StatusLike, stat, "并发写入后应返回 Redis 的当前值")
+	})
+
+	t.Run("回填失败时返回 DB 状态", func(t *testing.T) {
+		svc, _, store, seeds := newRatingStreamReadTest(t)
+		seed := videomodel.RatingSeed{Status: videomodel.StatusLike, Version: 5}
+
+		store.On("GetState", t.Context(), accountID, videoID).
+			Return(videomodel.RatingState{}, videomodel.ErrRatingStateMissing).Once()
+		seeds.On("GetRatingSeed", t.Context(), accountID, videoID).Return(seed, nil).Once()
+		store.On("SeedStateIfAbsent", t.Context(), accountID, videoID, seed).
+			Return(videomodel.RatingState{}, redisErr).Once()
+
+		stat, err := svc.GetUserRating(t.Context(), accountID, videoID)
+
+		require.NoError(t, err, "回填失败不应让读请求失败")
+		require.Equal(t, videomodel.StatusLike, stat)
+	})
+
+	t.Run("seed 查询失败时返回错误", func(t *testing.T) {
+		svc, _, store, seeds := newRatingStreamReadTest(t)
+
+		store.On("GetState", t.Context(), accountID, videoID).
+			Return(videomodel.RatingState{}, videomodel.ErrRatingStateMissing).Once()
+		seeds.On("GetRatingSeed", t.Context(), accountID, videoID).
+			Return(videomodel.RatingSeed{}, seedErr).Once()
+
+		stat, err := svc.GetUserRating(t.Context(), accountID, videoID)
+
+		require.ErrorIs(t, err, seedErr)
+		require.Zero(t, stat)
 	})
 
 	t.Run("State 读取失败时回落 DB", func(t *testing.T) {
@@ -269,10 +361,24 @@ func TestRatingServiceGetUserRatingStream(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Equal(t, videomodel.StatusLike, stat)
+		store.AssertNotCalled(t, "SeedStateIfAbsent", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	})
 
-	t.Run("State 缺失且 DB 失败时返回 DB 错误", func(t *testing.T) {
-		svc, repo, store, _ := newRatingStreamReadTest(t)
+	t.Run("Seeds 未装配时回落 DB", func(t *testing.T) {
+		svc, repo, store := newRatingStreamReadTestWithoutSeeds(t)
+		store.On("GetState", t.Context(), accountID, videoID).
+			Return(videomodel.RatingState{}, videomodel.ErrRatingStateMissing).Once()
+		repo.On("GetRating", t.Context(), videoID, accountID).
+			Return(videomodel.StatusDislike, nil).Once()
+
+		stat, err := svc.GetUserRating(t.Context(), accountID, videoID)
+
+		require.NoError(t, err)
+		require.Equal(t, videomodel.StatusDislike, stat)
+	})
+
+	t.Run("Seeds 未装配且 DB 失败时返回错误", func(t *testing.T) {
+		svc, repo, store := newRatingStreamReadTestWithoutSeeds(t)
 		store.On("GetState", t.Context(), accountID, videoID).
 			Return(videomodel.RatingState{}, videomodel.ErrRatingStateMissing).Once()
 		repo.On("GetRating", t.Context(), videoID, accountID).
@@ -290,6 +396,7 @@ func TestRatingServiceGetUserRatingsStream(t *testing.T) {
 
 	ids := []uint{30, 10, 20}
 	redisErr := errors.New("redis unavailable")
+	seedErr := errors.New("seed unavailable")
 	dbErr := errors.New("database unavailable")
 
 	t.Run("全部命中时不查询 DB", func(t *testing.T) {
@@ -309,16 +416,26 @@ func TestRatingServiceGetUserRatingsStream(t *testing.T) {
 			20: videomodel.StatusNone,
 		}, result)
 		repo.AssertNotCalled(t, "GetRatings", mock.Anything, mock.Anything, mock.Anything)
+		store.AssertNotCalled(t, "SeedStateIfAbsent", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	})
 
-	t.Run("部分命中时只查询缺失的 ID", func(t *testing.T) {
-		svc, repo, store, _ := newRatingStreamReadTest(t)
+	t.Run("缺失的 ID 回填后返回", func(t *testing.T) {
+		svc, repo, store, seeds := newRatingStreamReadTest(t)
+		seeds10 := videomodel.RatingSeed{Status: videomodel.StatusDislike, Version: 3}
+		seeds20 := videomodel.RatingSeed{Status: videomodel.StatusNone, Version: 0}
+
 		store.On("GetStates", t.Context(), accountID, ids).Return(map[uint]int8{
 			30: videomodel.StatusLike,
 		}, nil).Once()
-		repo.On("GetRatings", t.Context(), []uint{10, 20}, accountID).Return(map[uint]int8{
-			10: videomodel.StatusDislike,
-		}, nil).Once()
+		seeds.On("GetRatingSeeds", t.Context(), accountID, []uint{10, 20}).
+			Return(map[uint]videomodel.RatingSeed{
+				10: seeds10,
+				20: seeds20,
+			}, nil).Once()
+		store.On("SeedStateIfAbsent", t.Context(), accountID, uint(10), seeds10).
+			Return(videomodel.RatingState{Status: videomodel.StatusDislike, Version: 3}, nil).Once()
+		store.On("SeedStateIfAbsent", t.Context(), accountID, uint(20), seeds20).
+			Return(videomodel.RatingState{Status: videomodel.StatusNone, Version: 0}, nil).Once()
 
 		result, err := svc.GetUserRatings(t.Context(), accountID, ids)
 
@@ -328,6 +445,84 @@ func TestRatingServiceGetUserRatingsStream(t *testing.T) {
 			10: videomodel.StatusDislike,
 			20: videomodel.StatusNone,
 		}, result)
+		repo.AssertNotCalled(t, "GetRatings", mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("回填返回并发写入后的状态", func(t *testing.T) {
+		svc, _, store, seeds := newRatingStreamReadTest(t)
+		missed := []uint{10, 20}
+
+		store.On("GetStates", t.Context(), accountID, missed).Return(map[uint]int8{}, nil).Once()
+		seeds.On("GetRatingSeeds", t.Context(), accountID, missed).
+			Return(map[uint]videomodel.RatingSeed{
+				10: {Status: videomodel.StatusNone, Version: 0},
+				20: {Status: videomodel.StatusLike, Version: 1},
+			}, nil).Once()
+		store.On("SeedStateIfAbsent", t.Context(), accountID, uint(10), videomodel.RatingSeed{}).
+			Return(videomodel.RatingState{Status: videomodel.StatusNone, Version: 0}, nil).Once()
+		store.On("SeedStateIfAbsent", t.Context(), accountID, uint(20), videomodel.RatingSeed{
+			Status: videomodel.StatusLike, Version: 1,
+		}).Return(videomodel.RatingState{
+			Status: videomodel.StatusDislike, Version: 2,
+		}, nil).Once()
+
+		result, err := svc.GetUserRatings(t.Context(), accountID, missed)
+
+		require.NoError(t, err)
+		require.Equal(t, videomodel.StatusDislike, result[20], "应使用 Redis 回填后的当前状态")
+	})
+
+	t.Run("单个回填失败时用 DB 状态兜底", func(t *testing.T) {
+		svc, _, store, seeds := newRatingStreamReadTest(t)
+		missed := []uint{10, 20}
+		seeds10 := videomodel.RatingSeed{Status: videomodel.StatusDislike, Version: 3}
+		seeds20 := videomodel.RatingSeed{Status: videomodel.StatusLike, Version: 4}
+
+		store.On("GetStates", t.Context(), accountID, missed).Return(map[uint]int8{}, nil).Once()
+		seeds.On("GetRatingSeeds", t.Context(), accountID, missed).
+			Return(map[uint]videomodel.RatingSeed{10: seeds10, 20: seeds20}, nil).Once()
+		store.On("SeedStateIfAbsent", t.Context(), accountID, uint(10), seeds10).
+			Return(videomodel.RatingState{}, redisErr).Once()
+		store.On("SeedStateIfAbsent", t.Context(), accountID, uint(20), seeds20).
+			Return(videomodel.RatingState{Status: videomodel.StatusLike, Version: 4}, nil).Once()
+
+		result, err := svc.GetUserRatings(t.Context(), accountID, missed)
+
+		require.NoError(t, err, "单个回填失败不应让整个请求失败")
+		require.Equal(t, map[uint]int8{
+			10: videomodel.StatusDislike,
+			20: videomodel.StatusLike,
+		}, result)
+	})
+
+	t.Run("seed 结果缺少 ID 时按 none 回填", func(t *testing.T) {
+		svc, _, store, seeds := newRatingStreamReadTest(t)
+		missed := []uint{10}
+
+		store.On("GetStates", t.Context(), accountID, missed).Return(map[uint]int8{}, nil).Once()
+		seeds.On("GetRatingSeeds", t.Context(), accountID, missed).
+			Return(map[uint]videomodel.RatingSeed{}, nil).Once()
+		store.On("SeedStateIfAbsent", t.Context(), accountID, uint(10), videomodel.RatingSeed{
+			Status: videomodel.StatusNone,
+		}).Return(videomodel.RatingState{Status: videomodel.StatusNone}, nil).Once()
+
+		result, err := svc.GetUserRatings(t.Context(), accountID, missed)
+
+		require.NoError(t, err)
+		require.Equal(t, map[uint]int8{10: videomodel.StatusNone}, result)
+	})
+
+	t.Run("批量 seed 查询失败时返回错误", func(t *testing.T) {
+		svc, _, store, seeds := newRatingStreamReadTest(t)
+
+		store.On("GetStates", t.Context(), accountID, ids).Return(map[uint]int8{}, nil).Once()
+		seeds.On("GetRatingSeeds", t.Context(), accountID, ids).
+			Return(nil, seedErr).Once()
+
+		result, err := svc.GetUserRatings(t.Context(), accountID, ids)
+
+		require.ErrorIs(t, err, seedErr)
+		require.Nil(t, result)
 	})
 
 	t.Run("State 读取失败时全量回落 DB", func(t *testing.T) {
@@ -344,12 +539,29 @@ func TestRatingServiceGetUserRatingsStream(t *testing.T) {
 		require.Equal(t, map[uint]int8{10: videomodel.StatusLike}, result)
 	})
 
-	t.Run("回落 DB 失败时返回错误", func(t *testing.T) {
-		svc, repo, store, _ := newRatingStreamReadTest(t)
-		store.On("GetStates", t.Context(), accountID, ids).Return(map[uint]int8{
-			30: videomodel.StatusLike,
+	t.Run("Seeds 未装配时回落 DB", func(t *testing.T) {
+		svc, repo, store := newRatingStreamReadTestWithoutSeeds(t)
+		store.On("GetStates", t.Context(), accountID, ids).
+			Return(map[uint]int8{30: videomodel.StatusLike}, nil).Once()
+		repo.On("GetRatings", t.Context(), []uint{10, 20}, accountID).Return(map[uint]int8{
+			10: videomodel.StatusDislike,
 		}, nil).Once()
-		repo.On("GetRatings", t.Context(), []uint{10, 20}, accountID).
+
+		result, err := svc.GetUserRatings(t.Context(), accountID, ids)
+
+		require.NoError(t, err)
+		require.Equal(t, map[uint]int8{
+			30: videomodel.StatusLike,
+			10: videomodel.StatusDislike,
+			20: videomodel.StatusNone,
+		}, result)
+	})
+
+	t.Run("Seeds 未装配且 DB 失败时返回错误", func(t *testing.T) {
+		svc, repo, store := newRatingStreamReadTestWithoutSeeds(t)
+		store.On("GetStates", t.Context(), accountID, ids).
+			Return(map[uint]int8{}, nil).Once()
+		repo.On("GetRatings", t.Context(), ids, accountID).
 			Return(nil, dbErr).Once()
 
 		result, err := svc.GetUserRatings(t.Context(), accountID, ids)
