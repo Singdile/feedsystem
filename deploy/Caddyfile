@@ -1,0 +1,29 @@
+# Caddy：自动申请/续期 Let's Encrypt 证书（域名需解析到本机，80/443 放行）
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode gzip
+
+	# 后端 API（含 SSE 通知流：关闭缓冲、保持长连接）
+	handle /api/* {
+		reverse_proxy api:8080 {
+			flush_interval -1
+		}
+	}
+
+	# MinIO：去 /minio 前缀转发；Host 必须与后端签发预签名时的 endpoint 一致（minio:9000）
+	handle_path /minio/* {
+		reverse_proxy minio:9000 {
+			header_up Host minio:9000
+		}
+	}
+
+	# 前端 SPA（history 路由回退到 index.html）
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

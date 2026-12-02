@@ -1,0 +1,49 @@
+# 生产环境配置模板（FEED_ENV=prod）；部署时按需修改密钥。
+# 容器内主机名对应 docker-compose 服务名；密码需与 deploy/.env 保持一致。
+app:
+  appname: feedsystem
+  version: v1
+  port: 8080
+
+db:
+  host: mysql
+  port: 3306
+  user: root
+  password: 123456
+  dbname: feedsystem
+  max_open_conns: 40
+  max_idle_conns: 20
+  conn_max_lifetime: 30m
+  conn_max_idle_time: 5m
+
+redis:
+  host: redis
+  port: 6379
+  password: 123456
+  db: 0
+
+rabbitmq:
+  host: rabbitmq
+  port: 5672
+  username: admin
+  password: password123
+
+minio:
+  endpoint: minio:9000
+  accesskey: minioadmin
+  secretkey: minioadmin
+  usessl: false
+  bucket: feedsystem
+
+jwt:
+  # 上线前务必替换为足够长的随机串
+  secret: change-me-to-a-long-random-secret
+
+rating:
+  command_shards: 1
+  consumer_group: rating-db-workers
+  claim_idle: 60s
+  persist_sla: 30s
+  repair_interval: 5s
+  repair_batch_size: 100
+  state_ttl: 720h

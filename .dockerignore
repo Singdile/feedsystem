@@ -1,0 +1,8 @@
+# 后端镜像构建忽略项（构建上下文为仓库根目录）
+.git
+.gitignore
+bin
+docs
+*.log
+deploy/.env
+**/*_test.go
